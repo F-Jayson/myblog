@@ -2223,7 +2223,25 @@ export async function createAdminUser(input: { username: string; password: strin
 	return Number(result.insertId);
 }
 
+export async function assertRetainsActiveSuperadmin(targetId: number, next: { role?: "admin" | "superadmin"; isActive?: boolean; deleted?: boolean }) {
+	const [[row]] = await pool.query<RowDataPacket[]>(
+		"SELECT role, is_active AS isActive FROM admin_users WHERE id = ? LIMIT 1",
+		[targetId],
+	);
+	if (!row || row.role !== "superadmin" || Number(row.isActive) === 0) return;
+	const removesSuperadmin = next.deleted === true || next.isActive === false || (next.role !== undefined && next.role !== "superadmin");
+	if (!removesSuperadmin) return;
+	const [[countRow]] = await pool.query<RowDataPacket[]>(
+		"SELECT COUNT(*) AS total FROM admin_users WHERE role = 'superadmin' AND is_active <> 0 AND id <> ?",
+		[targetId],
+	);
+	if (Number(countRow?.total ?? 0) < 1) {
+		throw Object.assign(new Error("至少保留一个启用的超级管理员"), { statusCode: 409 });
+	}
+}
+
 export async function updateAdminUser(id: number, input: { username?: string; password?: string; displayName?: string; role?: "admin" | "superadmin"; isActive?: boolean }) {
+	await assertRetainsActiveSuperadmin(id, { role: input.role, isActive: input.isActive });
 	const fields: string[] = [];
 	const values: Array<string | number | boolean> = [];
 	if (input.username !== undefined) { fields.push("username = ?"); values.push(input.username); }
@@ -2243,12 +2261,14 @@ export async function updateAdminUser(id: number, input: { username?: string; pa
 }
 
 export async function resetAdminPassword(id: number, password: string) {
+	await assertRetainsActiveSuperadmin(id, {});
 	const [result] = await pool.execute<ResultSetHeader>("UPDATE admin_users SET password_hash = ? WHERE id = ?", [hashAdminPassword(password), id]);
 	if (result.affectedRows) await pool.execute("DELETE FROM admin_sessions WHERE user_id = ?", [id]);
 	return result.affectedRows > 0;
 }
 
 export async function deleteAdminUser(id: number) {
+	await assertRetainsActiveSuperadmin(id, { deleted: true });
 	const connection = await pool.getConnection();
 	try {
 		await connection.beginTransaction();
@@ -2815,6 +2835,7 @@ type AnnouncementHistoryRecord = {
 export type AnnouncementResponse = {
 	content: string;
 	updatedAt: string;
+	historyId: number | null;
 	storage: "mysql";
 	displayItems: AnnouncementHistoryRecord[];
 };
@@ -2825,15 +2846,27 @@ type AnnouncementDb = typeof pool | AnnouncementConnection;
 const announcementHistoryProjection =
 	"id, content, published_at AS publishedAt, updated_at AS updatedAt, is_visible AS isVisible, is_pinned AS isPinned, sort_order AS sortOrder";
 
+function announcementEnabled(value: unknown) {
+	if (typeof value === "boolean") return value;
+	if (typeof value === "bigint") return value !== 0n;
+	const numeric = Number(value);
+	return Number.isFinite(numeric) && numeric !== 0;
+}
+
+function announcementSortValue(value: unknown) {
+	const numeric = typeof value === "number" ? value : Number(value);
+	return Number.isInteger(numeric) && numeric >= -100000 && numeric <= 100000 ? numeric : 0;
+}
+
 function mapAnnouncementHistory(row: RowDataPacket): AnnouncementHistoryRecord {
 	return {
 		id: Number(row.id),
 		content: String(row.content ?? ""),
 		publishedAt: String(row.publishedAt ?? row.published_at ?? ""),
 		updatedAt: String(row.updatedAt ?? row.updated_at ?? ""),
-		isVisible: Boolean(Number(row.isVisible ?? row.is_visible ?? 0)),
-		isPinned: Boolean(Number(row.isPinned ?? row.is_pinned ?? 0)),
-		sortOrder: Number(row.sortOrder ?? row.sort_order ?? 0),
+		isVisible: announcementEnabled(row.isVisible ?? row.is_visible ?? 0),
+		isPinned: announcementEnabled(row.isPinned ?? row.is_pinned ?? 0),
+		sortOrder: announcementSortValue(row.sortOrder ?? row.sort_order ?? 0),
 		...(row.isCurrent === undefined ? {} : { isCurrent: Boolean(row.isCurrent) }),
 	};
 }
@@ -2900,10 +2933,20 @@ async function archiveUnlinkedCurrent(connection: AnnouncementConnection, curren
 	const content = current.content.trim();
 	if (current.historyId !== null || !content) return null;
 	const [result] = await connection.execute<ResultSetHeader>(
-		"INSERT INTO announcement_history (content, published_at, is_visible, is_pinned, sort_order) VALUES (?, ?, FALSE, FALSE, 0)",
+		"INSERT INTO announcement_history (content, published_at, is_visible, is_pinned, sort_order) VALUES (?, ?, TRUE, FALSE, 0)",
 		[content, parseAnnouncementDate(current.updatedAt)],
 	);
 	return Number(result.insertId);
+}
+
+async function frontAnnouncementSortOrder(connection: AnnouncementDb, exceptId?: number) {
+	const sql = exceptId
+		? "SELECT MIN(sort_order) AS minSort FROM announcement_history WHERE is_visible <> 0 AND is_pinned = 0 AND id <> ?"
+		: "SELECT MIN(sort_order) AS minSort FROM announcement_history WHERE is_visible <> 0 AND is_pinned = 0";
+	const [[row]] = await connection.query<RowDataPacket[]>(sql, exceptId ? [exceptId] : []);
+	const minSort = row?.minSort == null || row.minSort === "" ? null : Number(row.minSort);
+	if (minSort == null || !Number.isInteger(minSort)) return 0;
+	return Math.max(-100000, minSort - 1);
 }
 
 async function readAnnouncementDisplayItems(connection: AnnouncementDb = pool) {
@@ -2919,12 +2962,50 @@ async function readAnnouncementResponse(connection: AnnouncementDb = pool): Prom
 	return {
 		content: current.content,
 		updatedAt: current.updatedAt,
+		historyId: current.historyId,
 		storage: "mysql",
 		displayItems: displayItems.map((item) => ({ ...item, isCurrent: item.id === current.historyId })),
 	};
 }
 
+async function ensureLinkedCurrentAnnouncement() {
+	const preview = await readAnnouncementSetting();
+	if (preview.historyId !== null || !preview.content.trim()) return;
+	const connection = await pool.getConnection();
+	try {
+		await connection.beginTransaction();
+		const current = await lockAnnouncementSetting(connection);
+		const content = current.content.trim();
+		if (current.historyId !== null || !content) {
+			await connection.commit();
+			return;
+		}
+		const [matches] = await connection.query<RowDataPacket[]>(
+			"SELECT id FROM announcement_history WHERE TRIM(content) = ? ORDER BY published_at DESC, id DESC LIMIT 1",
+			[content],
+		);
+		let historyId = Number(matches[0]?.id ?? 0);
+		if (!Number.isInteger(historyId) || historyId < 1) {
+			const [result] = await connection.execute<ResultSetHeader>(
+				"INSERT INTO announcement_history (content, published_at, is_visible, is_pinned, sort_order) VALUES (?, ?, TRUE, FALSE, 0)",
+				[content, parseAnnouncementDate(current.updatedAt)],
+			);
+			historyId = Number(result.insertId);
+		} else {
+			await connection.execute("UPDATE announcement_history SET is_visible = TRUE WHERE id = ?", [historyId]);
+		}
+		await writeAnnouncementSetting(connection, content, historyId);
+		await connection.commit();
+	} catch (error) {
+		await connection.rollback();
+		throw error;
+	} finally {
+		connection.release();
+	}
+}
+
 export async function getCurrentAnnouncement(): Promise<AnnouncementResponse> {
+	await ensureLinkedCurrentAnnouncement();
 	return readAnnouncementResponse();
 }
 
@@ -2938,9 +3019,10 @@ export async function saveAnnouncement(content: string, publishedAt?: string | D
 
 		let historyId: number | null = null;
 		if (normalized) {
+			const sortOrder = await frontAnnouncementSortOrder(connection);
 			const [historyResult] = await connection.execute<ResultSetHeader>(
-				"INSERT INTO announcement_history (content, published_at, is_visible, is_pinned, sort_order) VALUES (?, ?, FALSE, FALSE, 0)",
-				[normalized, parseAnnouncementDate(publishedAt)],
+				"INSERT INTO announcement_history (content, published_at, is_visible, is_pinned, sort_order) VALUES (?, ?, TRUE, FALSE, ?)",
+				[normalized, parseAnnouncementDate(publishedAt), sortOrder],
 			);
 			historyId = Number(historyResult.insertId);
 		}
@@ -2957,6 +3039,7 @@ export async function saveAnnouncement(content: string, publishedAt?: string | D
 }
 
 export async function listAnnouncementHistory(filters: { page: number; limit: number; keyword?: string }, visibleOnly = false) {
+	await ensureLinkedCurrentAnnouncement();
 	const where: string[] = [];
 	const params: Array<string | number> = [];
 	if (filters.keyword) {
@@ -3056,13 +3139,24 @@ export async function updateAnnouncementHistoryDisplay(id: number, changes: { is
 			await connection.rollback();
 			return null;
 		}
-		let isVisible = changes.isVisible ?? Boolean(Number(existing.isVisible));
-		let isPinned = changes.isPinned ?? Boolean(Number(existing.isPinned));
-		const sortOrder = changes.sortOrder ?? Number(existing.sortOrder ?? 0);
+		const currentVisible = announcementEnabled(existing.isVisible);
+		const currentPinned = announcementEnabled(existing.isPinned);
+		let isVisible = changes.isVisible ?? currentVisible;
+		let isPinned = changes.isPinned ?? currentPinned;
 		if (isPinned) isVisible = true;
 		if (!isVisible) isPinned = false;
-		if (isPinned) await connection.execute("UPDATE announcement_history SET is_pinned = FALSE WHERE id <> ? AND is_pinned <> FALSE", [id]);
-		await connection.execute("UPDATE announcement_history SET is_visible = ?, is_pinned = ?, sort_order = ? WHERE id = ?", [isVisible, isPinned, sortOrder, id]);
+		if (isPinned && !currentPinned) await connection.execute("UPDATE announcement_history SET is_pinned = FALSE WHERE id <> ? AND is_pinned <> FALSE", [id]);
+		const assignments: string[] = [];
+		const params: Array<boolean | number> = [];
+		if (changes.isVisible !== undefined || changes.isPinned !== undefined || isVisible !== currentVisible || isPinned !== currentPinned) {
+			assignments.push("is_visible = ?", "is_pinned = ?");
+			params.push(isVisible, isPinned);
+		}
+		if (changes.sortOrder !== undefined) {
+			assignments.push("sort_order = ?");
+			params.push(announcementSortValue(changes.sortOrder));
+		}
+		if (assignments.length) await connection.execute("UPDATE announcement_history SET " + assignments.join(", ") + " WHERE id = ?", [...params, id]);
 		const updated = await readAnnouncementHistoryById(connection, id);
 		await connection.commit();
 		return updated ? mapAnnouncementHistory(updated) : null;
@@ -3107,6 +3201,8 @@ export async function publishAnnouncementHistory(id: number) {
 			return null;
 		}
 		await archiveUnlinkedCurrent(connection, current);
+		const sortOrder = announcementEnabled(history.isPinned) ? announcementSortValue(history.sortOrder) : await frontAnnouncementSortOrder(connection, id);
+		await connection.execute("UPDATE announcement_history SET is_visible = TRUE, sort_order = ? WHERE id = ?", [sortOrder, id]);
 		await writeAnnouncementSetting(connection, String(history.content), id);
 		const response = await readAnnouncementResponse(connection);
 		await connection.commit();

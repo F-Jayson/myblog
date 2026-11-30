@@ -28,6 +28,7 @@ import {
 	verifyAndApplyAccessPassword,
 } from "./accessPassword.js";
 import { ADMIN_DRIVE_CHUNK_BYTES, ADMIN_DRIVE_MAX_BYTES, adminDriveFilePath, contentDispositionAttachment, countsAsDriveDownload, driveDownloadUrl, isDriveToken, normalizeDriveFileName, parseSingleByteRange, safeDriveMimeType } from "./adminDrive.js";
+import { canManageAdminAccounts } from "./adminRoles.js";
 import { mountAgentRoutes } from "./agentRoutes.js";
 import {
 	DriveError,
@@ -493,6 +494,17 @@ async function requireAdmin(req: RequestWithAdmin, res: Response, next: NextFunc
 	} catch (error) {
 		next(error);
 	}
+}
+
+async function requireSuperAdmin(req: RequestWithAdmin, res: Response, next: NextFunction) {
+	await requireAdmin(req, res, (error) => {
+		if (error) { next(error); return; }
+		if (!canManageAdminAccounts(req.adminUser?.role)) {
+			res.status(403).json({ error: "需要超级管理员权限" });
+			return;
+		}
+		next();
+	});
 }
 
 async function loadCommentUser(req: RequestWithCommentUser, _res: Response, next: NextFunction) {
@@ -1842,6 +1854,7 @@ app.get("/api/site", async (_req, res, next) => {
 			announcement: {
 				content: announcement.content,
 				updatedAt: announcement.updatedAt,
+				historyId: announcement.historyId,
 				displayItems: announcement.displayItems,
 			},
 		});
@@ -3053,16 +3066,16 @@ function ensureOtherUser(req: RequestWithAdmin, res: Response, id: number | null
 app.get("/api/admin/accounts", requireAdmin, async (req: RequestWithAdmin, res, next) => {
 	try { res.json(await listAdminUsers()); } catch (error) { next(error); }
 });
-app.post("/api/admin/accounts", requireAdmin, async (req: RequestWithAdmin, res, next) => {
+app.post("/api/admin/accounts", requireSuperAdmin, async (req: RequestWithAdmin, res, next) => {
 	try { const input = adminUserCreateInput.parse(req.body); const id = await createAdminUser(input); res.status(201).json({ id }); } catch (error) { next(error); }
 });
-app.put("/api/admin/accounts/:id", requireAdmin, async (req: RequestWithAdmin, res, next) => {
+app.put("/api/admin/accounts/:id", requireSuperAdmin, async (req: RequestWithAdmin, res, next) => {
 	try { const id = parseAdminUserId(typeof req.params.id === "string" ? req.params.id : ""); if (!ensureOtherUser(req, res, id)) return; const ok = await updateAdminUser(id, adminUserUpdateInput.parse(req.body)); res.status(ok ? 204 : 404).end(); } catch (error) { next(error); }
 });
-app.post("/api/admin/accounts/:id/reset-password", requireAdmin, async (req: RequestWithAdmin, res, next) => {
+app.post("/api/admin/accounts/:id/reset-password", requireSuperAdmin, async (req: RequestWithAdmin, res, next) => {
 	try { const id = parseAdminUserId(typeof req.params.id === "string" ? req.params.id : ""); if (!ensureOtherUser(req, res, id)) return; const ok = await resetAdminPassword(id, adminPasswordInput.parse(req.body).password); res.status(ok ? 204 : 404).end(); } catch (error) { next(error); }
 });
-app.delete("/api/admin/accounts/:id", requireAdmin, async (req: RequestWithAdmin, res, next) => {
+app.delete("/api/admin/accounts/:id", requireSuperAdmin, async (req: RequestWithAdmin, res, next) => {
 	try {
 		const id = parseAdminUserId(typeof req.params.id === "string" ? req.params.id : "");
 		if (!ensureOtherUser(req, res, id)) return;
@@ -4214,6 +4227,10 @@ app.use((error: unknown, req: Request, res: Response, _next: NextFunction) => {
 	const osCode = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
 	if (osCode === "ENOSPC") {
 		res.status(507).json({ error: "服务器磁盘空间不足" });
+		return;
+	}
+	if (error instanceof Error && "statusCode" in error && (error as { statusCode?: number }).statusCode === 409) {
+		res.status(409).json({ error: error.message });
 		return;
 	}
 	console.error(error);

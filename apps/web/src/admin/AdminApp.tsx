@@ -918,6 +918,11 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
   },
 ];
 
+// 移动端底栏固定展示「创作中心」这一组；按 label 查找而不是用数组下标，
+// 这样调整分组顺序或在前面插入新分组时不会静默换成别的一组。
+const MOBILE_NAV_GROUP =
+  NAV_GROUPS.find((group) => group.label === "创作中心") ?? NAV_GROUPS[0];
+
 function navIsActive(path: string, href: string) {
   return href === "/admin"
     ? path === href
@@ -1108,7 +1113,7 @@ function AdminShell() {
           </div>
         </header>
         <div className="fa-mobile-nav">
-          {NAV_GROUPS[1].items.map((item) => {
+          {MOBILE_NAV_GROUP.items.map((item) => {
             const Icon = item.icon;
             return (
               <Link
@@ -1180,9 +1185,9 @@ function AdminShell() {
 }
 
 function AdminDashboard() {
+  const navigate = useNavigate();
   const [site, setSite] = useState<SiteData | null>(null);
   const [dashboard, setDashboard] = useState<DashboardStatus | null>(null);
-  const [licensesOpen, setLicensesOpen] = useState(false);
   const [postTotal, setPostTotal] = useState<number | null>(null);
   const [pendingComments, setPendingComments] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1284,11 +1289,7 @@ function AdminDashboard() {
         title="仪表盘"
         description={`欢迎回来，${administratorName}。今天也让内容保持清晰。`}
         action={
-          <PrimaryButton
-            onClick={() => {
-              window.location.href = "/admin/posts/new";
-            }}
-          >
+          <PrimaryButton onClick={() => navigate("/admin/posts/new")}>
             <Plus size={16} />
             写新文章
           </PrimaryButton>
@@ -1386,12 +1387,11 @@ function AdminDashboard() {
           刷新状态
         </GhostButton>
       </section>
-      {licensesOpen ? <div className="fa-dialog-overlay" role="presentation" onClick={() => setLicensesOpen(false)}><section className="fa-dialog fa-license-dialog" role="dialog" aria-modal="true" aria-label="开源组件声明" onClick={(event) => event.stopPropagation()}><div className="fa-dialog-head"><div><span className="fa-kicker">OPEN SOURCE NOTICES</span><h2>开源组件声明</h2></div><button type="button" title="关闭" autoFocus onClick={() => setLicensesOpen(false)}><X size={18} /></button></div><p>本项目使用下列开源组件，完整许可信息同时记录在根目录 NOTICE.md。</p><ul className="fa-license-list">{OPEN_SOURCE_COMPONENTS.map((component) => <li key={component.name}><strong>{component.name}</strong><span>{component.license}</span></li>)}</ul></section></div> : null}
     </div>
   );
 }
 
-function TrendChart({ trend, metric }: { trend: MonitoringData["trend"]; metric: "requests" | "averageResponseMs"; color?: string }) {
+function TrendChart({ trend, metric }: { trend: MonitoringData["trend"]; metric: "requests" | "averageResponseMs" }) {
   return <DetailedTrendChart trend={trend} variant={metric === "requests" ? "requests" : "latency"} />;
 }
 
@@ -1512,7 +1512,7 @@ function AdminMonitoring() {
       ]
     : [];
   const processes = server?.processes?.length ? server.processes : server ? [server.process] : [];
-  return <div className="fa-page fa-monitoring"><PageHeading eyebrow="RUN MONITORING" title="运行监控" description="服务器、服务进程与请求性能的实时快照。" action={<GhostButton onClick={load} disabled={loading}><RefreshCw size={15} className={loading ? "fa-spin" : ""} />立即刷新</GhostButton>} /><section className="fa-panel fa-monitor-toolbar"><div className="fa-range-tabs">{[[1, "1 小时"], [6, "6 小时"], [24, "24 小时"], [168, "7 天"]].map(([value, label]) => <button key={String(value)} type="button" className={hours === value ? "is-active" : ""} onClick={() => setHours(Number(value))}>{label}</button>)}</div><span>{data ? `数据生成于 ${dateText(data.generatedAt)}` : "正在获取监控数据"}</span></section>{error ? <section className="fa-panel fa-monitor-empty"><CircleHelp size={22} /><strong>运行监控不可用</strong><p>{error}</p><GhostButton onClick={load}><RefreshCw size={15} />重试</GhostButton></section> : loading && !data ? <section className="fa-panel fa-monitor-empty"><RefreshCw size={22} className="fa-spin" />正在加载运行指标...</section> : data && server && summary ? <><section className="fa-resource-grid"><article className="fa-panel fa-resource-card"><div className="fa-panel-title"><Monitor size={18} /><h2>{server.hostname}</h2><span className="fa-pill published">运行中</span></div><p>{server.platform} · {server.arch}</p><ResourceBar label="CPU 使用率" icon={Cpu} value={server.cpu.usagePercent ?? 0} total={100} note={server.cpu.usagePercent == null ? `暂不可用 · ${server.cpu.cores} 核` : `${server.cpu.cores} 核 · ${server.cpu.model}`} /><ResourceBar label="内存" icon={MemoryStick} value={server.memory.usedBytes} total={server.memory.totalBytes} note={`${bytesText(server.memory.usedBytes)} / ${bytesText(server.memory.totalBytes)}`} /><ResourceBar label="磁盘" icon={HardDrive} value={server.disk?.usedBytes ?? 0} total={server.disk?.totalBytes ?? 0} note={server.disk ? `${bytesText(server.disk.usedBytes)} / ${bytesText(server.disk.totalBytes)} · ${server.disk.path}` : "主机未提供磁盘统计"} /></article><article className="fa-panel fa-resource-card"><div className="fa-panel-title"><Cpu size={18} /><h2>{data.resources.project.name}</h2><span className="fa-pill published">Node 服务</span></div><p>{server.process.node} · PID {server.process.pid} · 已运行 {Math.floor(server.process.uptimeSeconds / 3600)} 小时</p><ResourceBar label="项目内存 RSS" icon={MemoryStick} value={server.process.rssBytes} total={server.memory.totalBytes} note={`${bytesText(server.process.rssBytes)} · 堆 ${bytesText(server.process.heapUsedBytes)}/${bytesText(server.process.heapTotalBytes)}`} />{server.process.cpuPercent != null ? <ResourceBar label="项目 CPU" icon={Cpu} value={server.process.cpuPercent} total={100} note="当前 Node 进程 CPU 使用率" /> : <div className="fa-resource-row"><div><span><Cpu size={16} />项目 CPU</span><strong>暂不可用</strong></div><small>当前 Node 进程未提供 CPU 采样</small></div>}<div className="fa-resource-row"><div><span><Activity size={16} />系统负载</span><strong>{server.cpu.load1.toFixed(2)}</strong></div><small>{server.cpu.cores} 核 · 1/5/15 分钟 {server.cpu.load1.toFixed(2)} / {server.cpu.load5.toFixed(2)} / {server.cpu.load15.toFixed(2)}</small></div></article></section><section className="fa-panel fa-resource-card" style={{ marginBottom: "0.9rem" }}><div className="fa-panel-title"><Activity size={18} /><h2>服务进程</h2><span className="fa-pill published">{processes.length} 个</span></div><p>当前主机上由监控端点采集到的服务进程。</p>{processes.length ? <div className="fa-path-list">{processes.map((process) => <div key={process.pid}><div><span className="fa-method get">PID {process.pid}</span><code>{process.name ?? "Node 进程"}</code><strong>{process.cpuPercent == null ? "CPU —" : `CPU ${process.cpuPercent.toFixed(1)}%`}</strong></div><small>{process.node ? `${process.node} · ` : ""}{process.uptimeSeconds != null ? `运行 ${Math.floor(process.uptimeSeconds / 3600)} 小时 · ` : ""}{process.rssBytes != null ? `RSS ${bytesText(process.rssBytes)}` : "资源未提供"}</small></div>)}</div> : <EmptyState>当前未采集到服务进程</EmptyState>}</section><section className="fa-stat-grid fa-monitor-stats">{monitorCards.map(({ label, value, icon: Icon, tone }) => <article className="fa-stat-card" key={label}><span className={`fa-stat-icon ${tone}`}><Icon size={21} /></span><span className="fa-stat-label">{label}</span><strong>{value}</strong><small>{label === "慢请求" ? `阈值 ${data.thresholds.slowRequestMs} ms` : label === "慢 SQL" ? `阈值 ${data.thresholds.slowSqlMs} ms` : "当前统计范围"}</small></article>)}</section><section className="fa-monitor-chart-grid"><article className="fa-panel"><div className="fa-panel-head"><div><h2>请求趋势</h2><p>每个时间桶内的请求数量。</p></div></div><TrendChart trend={data.trend} metric="requests" color="#0596b7" /></article><article className="fa-panel"><div className="fa-panel-head"><div><h2>响应耗时趋势</h2><p>平均请求响应时间。</p></div></div><TrendChart trend={data.trend} metric="averageResponseMs" color="#118a70" /></article></section><section className="fa-monitor-detail-grid"><article className="fa-panel"><div className="fa-panel-head"><div><h2>高频路径</h2><p>按请求量排序的 API 访问。</p></div></div>{data.paths.length ? <div className="fa-path-list">{data.paths.map((path) => <div key={path.method + path.path}><div><span className={`fa-method ${path.method.toLowerCase()}`}>{path.method}</span><code>{path.path}</code><strong>{path.requests} 次</strong></div><div className="fa-meter"><span style={{ width: percent(path.requests, data.paths[0]?.requests ?? 1) + "%" }} /></div><small>平均 {path.averageResponseMs} ms · 错误 {path.errors} · 峰值 {path.peakResponseMs} ms</small></div>)}</div> : <EmptyState>当前时间范围内暂无访问记录</EmptyState>}</article><article className="fa-panel"><div className="fa-panel-head"><div><h2>最近异常请求</h2><p>包含慢请求、错误请求与慢 SQL。</p></div></div>{data.recent.length ? <div className="fa-exception-list">{data.recent.map((item, index) => <div key={item.at + index}><time>{dateText(item.at)}</time><span className={`fa-method ${item.method.toLowerCase()}`}>{item.method}</span><code>{item.path}</code><strong className={item.status >= 400 ? "is-error" : ""}>{item.status} · {item.durationMs} ms</strong></div>)}</div> : <EmptyState>当前时间范围内没有异常请求</EmptyState>}</article></section><p className="fa-monitor-scope">{data.dataScope}</p></> : null}</div>;
+  return <div className="fa-page fa-monitoring"><PageHeading eyebrow="RUN MONITORING" title="运行监控" description="服务器、服务进程与请求性能的实时快照。" action={<GhostButton onClick={load} disabled={loading}><RefreshCw size={15} className={loading ? "fa-spin" : ""} />立即刷新</GhostButton>} /><section className="fa-panel fa-monitor-toolbar"><div className="fa-range-tabs">{[[1, "1 小时"], [6, "6 小时"], [24, "24 小时"], [168, "7 天"]].map(([value, label]) => <button key={String(value)} type="button" className={hours === value ? "is-active" : ""} onClick={() => setHours(Number(value))}>{label}</button>)}</div><span>{data ? `数据生成于 ${dateText(data.generatedAt)}` : "正在获取监控数据"}</span></section>{error ? <section className="fa-panel fa-monitor-empty"><CircleHelp size={22} /><strong>运行监控不可用</strong><p>{error}</p><GhostButton onClick={load}><RefreshCw size={15} />重试</GhostButton></section> : loading && !data ? <section className="fa-panel fa-monitor-empty"><RefreshCw size={22} className="fa-spin" />正在加载运行指标...</section> : data && server && summary ? <><section className="fa-resource-grid"><article className="fa-panel fa-resource-card"><div className="fa-panel-title"><Monitor size={18} /><h2>{server.hostname}</h2><span className="fa-pill published">运行中</span></div><p>{server.platform} · {server.arch}</p><ResourceBar label="CPU 使用率" icon={Cpu} value={server.cpu.usagePercent ?? 0} total={100} note={server.cpu.usagePercent == null ? `暂不可用 · ${server.cpu.cores} 核` : `${server.cpu.cores} 核 · ${server.cpu.model}`} /><ResourceBar label="内存" icon={MemoryStick} value={server.memory.usedBytes} total={server.memory.totalBytes} note={`${bytesText(server.memory.usedBytes)} / ${bytesText(server.memory.totalBytes)}`} /><ResourceBar label="磁盘" icon={HardDrive} value={server.disk?.usedBytes ?? 0} total={server.disk?.totalBytes ?? 0} note={server.disk ? `${bytesText(server.disk.usedBytes)} / ${bytesText(server.disk.totalBytes)} · ${server.disk.path}` : "主机未提供磁盘统计"} /></article><article className="fa-panel fa-resource-card"><div className="fa-panel-title"><Cpu size={18} /><h2>{data.resources.project.name}</h2><span className="fa-pill published">Node 服务</span></div><p>{server.process.node} · PID {server.process.pid} · 已运行 {Math.floor(server.process.uptimeSeconds / 3600)} 小时</p><ResourceBar label="项目内存 RSS" icon={MemoryStick} value={server.process.rssBytes} total={server.memory.totalBytes} note={`${bytesText(server.process.rssBytes)} · 堆 ${bytesText(server.process.heapUsedBytes)}/${bytesText(server.process.heapTotalBytes)}`} />{server.process.cpuPercent != null ? <ResourceBar label="项目 CPU" icon={Cpu} value={server.process.cpuPercent} total={100} note="当前 Node 进程 CPU 使用率" /> : <div className="fa-resource-row"><div><span><Cpu size={16} />项目 CPU</span><strong>暂不可用</strong></div><small>当前 Node 进程未提供 CPU 采样</small></div>}<div className="fa-resource-row"><div><span><Activity size={16} />系统负载</span><strong>{server.cpu.load1.toFixed(2)}</strong></div><small>{server.cpu.cores} 核 · 1/5/15 分钟 {server.cpu.load1.toFixed(2)} / {server.cpu.load5.toFixed(2)} / {server.cpu.load15.toFixed(2)}</small></div></article></section><section className="fa-panel fa-resource-card" style={{ marginBottom: "0.9rem" }}><div className="fa-panel-title"><Activity size={18} /><h2>服务进程</h2><span className="fa-pill published">{processes.length} 个</span></div><p>当前主机上由监控端点采集到的服务进程。</p>{processes.length ? <div className="fa-path-list">{processes.map((process) => <div key={process.pid}><div><span className="fa-method get">PID {process.pid}</span><code>{process.name ?? "Node 进程"}</code><strong>{process.cpuPercent == null ? "CPU —" : `CPU ${process.cpuPercent.toFixed(1)}%`}</strong></div><small>{process.node ? `${process.node} · ` : ""}{process.uptimeSeconds != null ? `运行 ${Math.floor(process.uptimeSeconds / 3600)} 小时 · ` : ""}{process.rssBytes != null ? `RSS ${bytesText(process.rssBytes)}` : "资源未提供"}</small></div>)}</div> : <EmptyState>当前未采集到服务进程</EmptyState>}</section><section className="fa-stat-grid fa-monitor-stats">{monitorCards.map(({ label, value, icon: Icon, tone }) => <article className="fa-stat-card" key={label}><span className={`fa-stat-icon ${tone}`}><Icon size={21} /></span><span className="fa-stat-label">{label}</span><strong>{value}</strong><small>{label === "慢请求" ? `阈值 ${data.thresholds.slowRequestMs} ms` : label === "慢 SQL" ? `阈值 ${data.thresholds.slowSqlMs} ms` : "当前统计范围"}</small></article>)}</section><section className="fa-monitor-chart-grid"><article className="fa-panel"><div className="fa-panel-head"><div><h2>请求趋势</h2><p>每个时间桶内的请求数量。</p></div></div><TrendChart trend={data.trend} metric="requests" /></article><article className="fa-panel"><div className="fa-panel-head"><div><h2>响应耗时趋势</h2><p>平均请求响应时间。</p></div></div><TrendChart trend={data.trend} metric="averageResponseMs" /></article></section><section className="fa-monitor-detail-grid"><article className="fa-panel"><div className="fa-panel-head"><div><h2>高频路径</h2><p>按请求量排序的 API 访问。</p></div></div>{data.paths.length ? <div className="fa-path-list">{data.paths.map((path) => <div key={path.method + path.path}><div><span className={`fa-method ${path.method.toLowerCase()}`}>{path.method}</span><code>{path.path}</code><strong>{path.requests} 次</strong></div><div className="fa-meter"><span style={{ width: percent(path.requests, data.paths[0]?.requests ?? 1) + "%" }} /></div><small>平均 {path.averageResponseMs} ms · 错误 {path.errors} · 峰值 {path.peakResponseMs} ms</small></div>)}</div> : <EmptyState>当前时间范围内暂无访问记录</EmptyState>}</article><article className="fa-panel"><div className="fa-panel-head"><div><h2>最近异常请求</h2><p>包含慢请求、错误请求与慢 SQL。</p></div></div>{data.recent.length ? <div className="fa-exception-list">{data.recent.map((item, index) => <div key={item.at + index}><time>{dateText(item.at)}</time><span className={`fa-method ${item.method.toLowerCase()}`}>{item.method}</span><code>{item.path}</code><strong className={item.status >= 400 ? "is-error" : ""}>{item.status} · {item.durationMs} ms</strong></div>)}</div> : <EmptyState>当前时间范围内没有异常请求</EmptyState>}</article></section><p className="fa-monitor-scope">{data.dataScope}</p></> : null}</div>;
 }
 
 type AuditLocation = {
@@ -1790,12 +1790,12 @@ function AdminAudit() {
     setError("");
     try {
       await adminRequestCompatible(["/api/admin/audit-logs/clear", "/api/admin/audit/clear"], { method: "POST" });
-      setPage(1);
       setTimelineRows([]);
       setGroupRows([]);
       setTotal(0);
       setSummary({ totalLogs: 0, uniqueIpCount: 0 });
-      load();
+      if (page === 1) load();
+      else setPage(1);
     } catch (cause) {
       setError(errorText(cause, "清空审计日志失败，请稍后重试。"));
     } finally {
@@ -1906,7 +1906,7 @@ function AdminPosts() {
   const [total, setTotal] = useState(0);
   const [message, setMessage] = useState("");
   const load = () => {
-    const requestKey = Date.now();
+    const requestKey = latestRequest.current + 1;
     latestRequest.current = requestKey;
     setLoading(true);
     setMessage("");
@@ -1967,8 +1967,8 @@ function AdminPosts() {
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
-                  setPage(1);
-                  load();
+                  if (page === 1) load();
+                  else setPage(1);
                 }
               }}
               placeholder="按标题、别名或摘要搜索"
@@ -3175,6 +3175,24 @@ const KB_APPLICATION_STATUS_LABELS: Record<AdminKbApplication["status"], string>
   rejected: "已拒绝",
 };
 
+// [15] 接口返回的申请条目可能缺少 reason / account 等字段（历史数据、后端字段变更），
+// 直接渲染 item.reason.slice(0, 40) 会抛 TypeError 让整页白屏。统一在入口处补齐。
+function normalizeKbApplication(value: unknown): AdminKbApplication {
+  const item = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const status = item.status === "approved" || item.status === "rejected" ? item.status : "pending";
+  return {
+    id: Number(item.id ?? 0) || 0,
+    userId: Number(item.userId ?? item.user_id ?? 0) || 0,
+    account: String(item.account ?? item.username ?? ""),
+    nickname: String(item.nickname ?? item.account ?? ""),
+    reason: String(item.reason ?? ""),
+    status,
+    adminNote: item.adminNote === undefined || item.adminNote === null ? null : String(item.adminNote),
+    createdAt: String(item.createdAt ?? item.created_at ?? ""),
+    reviewedAt: item.reviewedAt === undefined || item.reviewedAt === null ? null : String(item.reviewedAt ?? item.reviewed_at),
+  };
+}
+
 function AdminKbApplications() {
   const [items, setItems] = useState<AdminKbApplication[]>([]);
   const [status, setStatus] = useState<"" | AdminKbApplication["status"]>("pending");
@@ -3193,7 +3211,7 @@ function AdminKbApplications() {
     setMessage("");
     void adminRequest<{ items: AdminKbApplication[]; total: number }>("/api/admin/kb-applications?" + query.toString())
       .then((value) => {
-        setItems(Array.isArray(value.items) ? value.items : []);
+        setItems(Array.isArray(value.items) ? value.items.map(normalizeKbApplication) : []);
         setTotal(Number(value.total ?? 0));
       })
       .catch((error) => {
@@ -3211,15 +3229,18 @@ function AdminKbApplications() {
     setNote(item.adminNote ?? "");
   };
 
-  const review = async (item: AdminKbApplication, next: "approved" | "rejected") => {
+  const review = async (item: AdminKbApplication, next: "approved" | "rejected", adminNote?: string) => {
     const action = next === "approved" ? "通过" : "拒绝";
     if (!window.confirm(`确认${action}「${item.nickname || item.account}」的开通申请吗？`)) return;
     setUpdatingId(item.id);
     setMessage("");
     try {
+      // 备注只在详情弹窗里编辑时传入；表格行内的快捷审核沿用该条申请自己的备注，
+      // 避免上一个申请残留的 note 被写到当前申请。
+      const nextNote = adminNote === undefined ? (item.adminNote ?? "") : adminNote;
       await adminRequest(`/api/admin/kb-applications/${item.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ status: next, adminNote: note.trim() || null }),
+        body: JSON.stringify({ status: next, adminNote: nextNote.trim() || null }),
       });
       setSelected(null);
       setNote("");
@@ -3346,10 +3367,10 @@ function AdminKbApplications() {
                   placeholder="例如：已确认是老用户迁移，直接开通"
                 />
                 <div className="fa-dialog-footer">
-                  <button type="button" className="fa-feedback-delete" disabled={updatingId === selected.id} onClick={() => void review(selected, "rejected")}>
+                  <button type="button" className="fa-feedback-delete" disabled={updatingId === selected.id} onClick={() => void review(selected, "rejected", note)}>
                     <Ban size={14} />拒绝
                   </button>
-                  <PrimaryButton disabled={updatingId === selected.id} onClick={() => void review(selected, "approved")}>
+                  <PrimaryButton disabled={updatingId === selected.id} onClick={() => void review(selected, "approved", note)}>
                     <Check size={15} />通过并永久开通
                   </PrimaryButton>
                 </div>
@@ -3842,7 +3863,7 @@ function normalizeSiteUsers(value: unknown): SiteUser[] {
 const SITE_USERS_ENDPOINTS = ["/api/admin/users", "/api/admin/comment-users"] as const;
 function AdminUsers() {
   const [items, setItems] = useState<SiteUser[]>([]); const [keyword, setKeyword] = useState(""); const [status, setStatus] = useState(""); const [loading, setLoading] = useState(true); const [message, setMessage] = useState(""); const [dialog, setDialog] = useState<"create" | "edit" | "reset" | null>(null); const [selected, setSelected] = useState<SiteUser | null>(null); const [draft, setDraft] = useState<SiteUserDraft>(EMPTY_SITE_USER_DRAFT); const [saving, setSaving] = useState(false);
-  const load = () => { setLoading(true); void adminRequestCompatible<unknown>(SITE_USERS_ENDPOINTS).then((value) => { setItems(normalizeSiteUsers(value)); setMessage(""); }).catch((error) => { setItems([]); setMessage(errorText(error, "用户列表加载失败。")); }).finally(() => setLoading(false)); }; useEffect(load, []);
+  const load = () => { setLoading(true); void adminRequestCompatible<unknown>(SITE_USERS_ENDPOINTS).then((value) => { setItems(normalizeSiteUsers(value)); }).catch((error) => { setItems([]); setMessage(errorText(error, "用户列表加载失败。")); }).finally(() => setLoading(false)); }; useEffect(load, []);
   const openCreate = () => { setSelected(null); setDraft({ ...EMPTY_SITE_USER_DRAFT }); setDialog("create"); }; const openEdit = (item: SiteUser) => { setSelected(item); setDraft({ username: item.username, nickname: item.nickname, email: item.email, avatar: item.avatar, password: "", isActive: item.isActive, role: item.role || "user", storageLocation: item.storageLocation || "" }); setDialog("edit"); }; const openReset = (item: SiteUser) => { setSelected(item); setDraft({ ...EMPTY_SITE_USER_DRAFT, username: item.username }); setDialog("reset"); };
   const save = async (event: FormEvent) => { event.preventDefault(); if (!dialog) return; if (dialog === "reset" && draft.password.length < 8) { setMessage("新密码至少需要 8 位。"); return; } if (dialog !== "reset" && !draft.username.trim()) { setMessage("请输入用户账号。"); return; } setSaving(true); setMessage(""); try { const id = encodeURIComponent(String(selected?.id ?? "")); if (dialog === "reset") await adminRequestCompatible(SITE_USERS_ENDPOINTS.map((path) => `${path}/${id}/reset-password`), { method: "POST", body: JSON.stringify({ password: draft.password }) }); else await adminRequestCompatible(dialog === "create" ? SITE_USERS_ENDPOINTS : SITE_USERS_ENDPOINTS.map((path) => `${path}/${id}`), { method: dialog === "create" ? "POST" : "PATCH", body: JSON.stringify({ username: draft.username.trim(), nickname: draft.nickname.trim(), email: draft.email.trim() || null, avatar: draft.avatar.trim() || null, password: draft.password || undefined, isActive: draft.isActive, role: draft.role, storageLocation: draft.storageLocation || null }) }); setDialog(null); setMessage(dialog === "create" ? "用户已创建。" : dialog === "reset" ? "密码已重置。" : "用户已更新。"); load(); } catch (error) { setMessage(errorText(error, "用户保存失败。")); } finally { setSaving(false); } };
   const remove = async (item: SiteUser) => { if (!window.confirm(`确认删除用户“${item.nickname || item.username}”吗？`)) return; try { await adminRequestCompatible(SITE_USERS_ENDPOINTS.map((path) => `${path}/${encodeURIComponent(String(item.id))}`), { method: "DELETE" }); setMessage("用户已删除。"); load(); } catch (error) { setMessage(errorText(error, "用户删除失败。")); } };
@@ -3850,6 +3871,13 @@ function AdminUsers() {
   const filtered = items.filter((item) => (!status || (status === "active" ? item.isActive : !item.isActive)) && (!keyword.trim() || `${item.username} ${item.nickname} ${item.email}`.toLowerCase().includes(keyword.trim().toLowerCase())));
   return <div className="fa-page fa-users-page"><PageHeading eyebrow="SITE MAINTENANCE" title="用户管理" description="维护注册用户、登录状态和评论身份。可以直接为用户开通知识库，跳过注册时长和活跃度门槛。管理员用户请在管理员账号页面管理。" action={<PrimaryButton onClick={openCreate}><Plus size={15} />新增用户</PrimaryButton>} />{message ? <div className="fa-error fa-page-error">{message}</div> : null}<div className="fa-toolbar"><label className="fa-search"><Search size={15} /><input value={keyword} placeholder="搜索账号、昵称或邮箱" onChange={(event) => setKeyword(event.target.value)} /></label><select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="用户状态"><option value="">全部状态</option><option value="active">正常</option><option value="disabled">已停用</option></select><GhostButton onClick={load} disabled={loading}><RefreshCw size={15} className={loading ? "fa-spin" : ""} />刷新</GhostButton></div><section className="fa-panel fa-users-panel"><div className="fa-panel-head"><div><div className="fa-panel-title"><Users size={18} /><h2>注册用户</h2><span>{filtered.length}</span></div><p>用户头像、邮箱等隐私信息只在管理员后台显示。</p></div></div><div className="fa-table-wrap"><table className="fa-table fa-users-table"><thead><tr><th>用户</th><th>邮箱</th><th>评论</th><th>知识库</th><th>状态</th><th>注册时间</th><th>操作</th></tr></thead><tbody>{loading ? <tr><td colSpan={7}><div className="fa-table-loading"><RefreshCw size={16} className="fa-spin" />正在加载用户</div></td></tr> : filtered.length ? filtered.map((item) => <tr key={String(item.id)}><td><div className="fa-account-cell">{item.avatar ? <img className="fa-user-avatar" src={resolveAdminMediaUrl(item.avatar)} alt="" /> : <span className="fa-account-avatar"><UserRound size={15} /></span>}<span><strong>{item.nickname || item.username}</strong><small>{item.username}{item.ip ? ` · ${item.ip}` : ""}</small></span>{item.role !== "user" ? <em>{item.role}</em> : null}</div></td><td>{item.email || "未填写"}</td><td>{item.commentsCount}</td><td><span className={`fa-pill ${item.knowledgeOpen ? "approved" : "pending"}`}>{item.knowledgeOpen ? "已开通" : "按门槛"}</span></td><td><span className={`fa-pill ${item.isActive ? "approved" : "disabled"}`}>{item.isActive ? "正常" : "已停用"}</span></td><td><span className="fa-date-cell">{dateText(item.createdAt)}</span></td><td><div className="fa-inline-actions"><button type="button" title={item.knowledgeOpen ? "收回知识库开通" : "直接开通知识库"} onClick={() => void toggleKnowledge(item)}><BookOpen size={14} /></button><button type="button" title="编辑用户" onClick={() => openEdit(item)}><Pencil size={14} /></button><button type="button" title="重置密码" onClick={() => openReset(item)}><RotateCcw size={14} /></button><button type="button" title="删除用户" onClick={() => void remove(item)}><Trash2 size={14} /></button></div></td></tr>) : <tr><td colSpan={7}><EmptyState>暂无注册用户</EmptyState></td></tr>}</tbody></table></div></section>{dialog ? <div className="fa-dialog-overlay" role="presentation" onClick={() => !saving && setDialog(null)}><form className="fa-dialog fa-user-dialog" onSubmit={save} onClick={(event) => event.stopPropagation()}><div className="fa-dialog-head"><div><span className="fa-kicker">{dialog === "create" ? "NEW USER" : dialog === "reset" ? "PASSWORD RESET" : "EDIT USER"}</span><h2>{dialog === "create" ? "新增用户" : dialog === "reset" ? "重置用户密码" : "编辑用户"}</h2></div><button type="button" title="关闭" onClick={() => setDialog(null)}><X size={18} /></button></div>{dialog === "reset" ? <label>新密码<input type="password" value={draft.password} minLength={8} autoComplete="new-password" onChange={(event) => setDraft({ ...draft, password: event.target.value })} required /></label> : <><div className="fa-user-form-grid"><label>账号<input value={draft.username} minLength={3} maxLength={80} autoFocus={dialog === "create"} onChange={(event) => setDraft({ ...draft, username: event.target.value })} required /></label><label>昵称<input value={draft.nickname} maxLength={120} onChange={(event) => setDraft({ ...draft, nickname: event.target.value })} required /></label><label>邮箱<input type="email" value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} /></label><label>角色<select value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value })}><option value="user">普通用户</option><option value="moderator">评论管理员</option><option value="admin">管理员徽标</option></select></label><label>存储位置<select value={draft.storageLocation} onChange={(event) => setDraft({ ...draft, storageLocation: event.target.value as "server" | "cloudflare" | "" })}><option value="">未指定 (默认本地 30MB)</option><option value="server">服务器本地存储 (30MB)</option><option value="cloudflare">Cloudflare 对象存储 (50MB)</option></select></label><label className="fa-user-avatar-field">头像地址<input value={draft.avatar} placeholder="可选图床链接" onChange={(event) => setDraft({ ...draft, avatar: event.target.value })} /><AdminMediaUpload kind="image" accept="image/jpeg,image/png,image/webp,image/gif" label="上传头像" onError={(error) => setMessage(errorText(error, "头像上传失败。"))} onUploaded={(url) => setDraft((current) => ({ ...current, avatar: url }))} /></label><label>密码{dialog === "create" ? "（至少 8 位）" : "（留空不修改）"}<input type="password" minLength={dialog === "create" ? 8 : undefined} value={draft.password} autoComplete="new-password" onChange={(event) => setDraft({ ...draft, password: event.target.value })} required={dialog === "create"} /></label></div><label className="fa-inline-check"><input type="checkbox" checked={draft.isActive} onChange={(event) => setDraft({ ...draft, isActive: event.target.checked })} />允许登录</label></>}{message ? <div className="fa-error">{message}</div> : null}<div className="fa-dialog-footer"><GhostButton onClick={() => setDialog(null)} disabled={saving}>取消</GhostButton><PrimaryButton type="submit" disabled={saving}>{saving ? <RefreshCw size={15} className="fa-spin" /> : <Save size={15} />}{saving ? "保存中" : "保存用户"}</PrimaryButton></div></form></div> : null}</div>;
 }
+
+// [16] 存储配额的后备值：后端未返回 limitBytes 时按存储位置取默认额度。
+// 迁移对话框的文案与超限警告也引用同一组常量，避免各处写死后互相矛盾。
+const STORAGE_QUOTA_BYTES = {
+  server: 30 * 1024 * 1024,
+  cloudflare: 50 * 1024 * 1024,
+} as const;
 
 type UserSpaceCategory = Record<string, number>;
 type AdminUserSpace = {
@@ -3914,7 +3942,7 @@ function normalizeAdminSpace(value: unknown): AdminUserSpace {
   const usedBytes = numberValue(source.usedBytes ?? source.used ?? source.total) || Object.values(categories).reduce((total, item) => total + item, 0);
   const rawLoc = source.storageLocation ?? source.storage_location;
   const storageLocation = rawLoc === "cloudflare" ? "cloudflare" : rawLoc === "server" ? "server" : null;
-  const limitBytes = numberValue(source.limitBytes ?? source.limit) || (storageLocation === "cloudflare" ? 50 * 1024 * 1024 : 30 * 1024 * 1024);
+  const limitBytes = numberValue(source.limitBytes ?? source.limit) || (storageLocation === "cloudflare" ? STORAGE_QUOTA_BYTES.cloudflare : STORAGE_QUOTA_BYTES.server);
   return {
     limitBytes,
     usedBytes,
@@ -3961,7 +3989,8 @@ function AdminUserSpace() {
 
   const loadUsers = () => {
     setLoading(true);
-    void adminRequest<unknown>("/api/admin/user-space").then((value) => { setUsers(normalizeAdminSpaceUsers(value)); setMessage(""); }).catch((error) => { setUsers([]); setMessage(errorText(error, "用户空间列表加载失败。")); }).finally(() => setLoading(false));
+    // 成功路径不再 setMessage("")：loadUsers 会被 save/迁移/刷新复用，清空会把刚设置的成功提示抹掉。
+    void adminRequest<unknown>("/api/admin/user-space").then((value) => { setUsers(normalizeAdminSpaceUsers(value)); }).catch((error) => { setUsers([]); setMessage(errorText(error, "用户空间列表加载失败。")); }).finally(() => setLoading(false));
   };
   const loadDetail = (user: AdminSpaceUser) => {
     setSelected(user); setDetail(null); setDetailLoading(true);
@@ -3996,7 +4025,7 @@ function AdminUserSpace() {
           }),
         }
       );
-      const locText = targetLocation === "cloudflare" ? "Cloudflare 对象存储 (50MB)" : "服务器本地存储 (30MB)";
+      const locText = targetLocation === "cloudflare" ? `Cloudflare 对象存储 (${bytesText(STORAGE_QUOTA_BYTES.cloudflare)})` : `服务器本地存储 (${bytesText(STORAGE_QUOTA_BYTES.server)})`;
       const info = res.migrated
         ? `用户存储已更新为 ${locText}，并完成数据迁移（处理了 ${res.result?.migratedFiles ?? 0} 个文件）。`
         : `用户存储位置已更新为 ${locText}。`;
@@ -4069,8 +4098,8 @@ function AdminUserSpace() {
                 onChange={(e) => setTargetLocation(e.target.value as "server" | "cloudflare")}
                 disabled={storageSubmitting}
               >
-                <option value="server">服务器本地存储（限额 30MB）</option>
-                <option value="cloudflare">Cloudflare 对象存储（限额 50MB）</option>
+                <option value="server">{"服务器本地存储（限额 " + bytesText(STORAGE_QUOTA_BYTES.server) + "）"}</option>
+                <option value="cloudflare">{"Cloudflare 对象存储（限额 " + bytesText(STORAGE_QUOTA_BYTES.cloudflare) + "）"}</option>
               </select>
             </label>
 
@@ -4080,9 +4109,9 @@ function AdminUserSpace() {
               </div>
             ) : null}
 
-            {targetLocation === "server" && storageTargetUser.space.usedBytes > 30 * 1024 * 1024 ? (
+            {targetLocation === "server" && storageTargetUser.space.usedBytes > STORAGE_QUOTA_BYTES.server ? (
               <div style={{ padding: "0.6rem 0.8rem", background: "rgba(239, 68, 68, 0.1)", border: "1px solid rgba(239, 68, 68, 0.3)", borderRadius: 8, fontSize: "0.85rem", color: "#ef4444" }}>
-                ⚠️ 警告：该用户当前已用空间（{bytesText(storageTargetUser.space.usedBytes)}）已超过服务器存储的 30MB 限额！如需迁回服务器，请勾选下方的【强制切换】。
+                ⚠️ 警告：该用户当前已用空间（{bytesText(storageTargetUser.space.usedBytes)}）已超过服务器存储的 {bytesText(STORAGE_QUOTA_BYTES.server)} 限额！如需迁回服务器，请勾选下方的【强制切换】。
               </div>
             ) : null}
 
@@ -4862,6 +4891,7 @@ function normalizeAdminAccounts(value: unknown): AdminAccount[] {
 function AdminAccounts() {
   const administratorName =
     sessionStorage.getItem("site-admin-username")?.trim() || "admin";
+  const [canManageAccounts, setCanManageAccounts] = useState(false);
   const [items, setItems] = useState<AdminAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialog, setDialog] = useState<AccountDialog | null>(null);
@@ -4883,6 +4913,14 @@ function AdminAccounts() {
       .finally(() => setLoading(false));
   };
   useEffect(load, []);
+  useEffect(() => {
+    void adminRequest<{ user?: { role?: string } | null }>("/api/admin/me")
+      .then((payload) => {
+        const role = payload.user?.role;
+        setCanManageAccounts(role === "superadmin" || role === "legacy");
+      })
+      .catch(() => setCanManageAccounts(false));
+  }, []);
 
   const closeDialog = () => {
     if (!saving) setDialog(null);
@@ -5000,12 +5038,14 @@ function AdminAccounts() {
       <PageHeading
         eyebrow="ACCOUNT CENTER"
         title="管理员账号"
-        description="创建和维护其他管理员账号。当前登录账号仅显示状态，不提供删除、编辑或重置密码操作。"
+        description="只有超级管理员可以创建、修改或删除其他管理员账号。"
         action={
-          <PrimaryButton onClick={openCreate}>
-            <Plus size={15} />
-            新增管理员
-          </PrimaryButton>
+          canManageAccounts ? (
+            <PrimaryButton onClick={openCreate}>
+              <Plus size={15} />
+              新增管理员
+            </PrimaryButton>
+          ) : null
         }
       />
       {message ? <div className="fa-error fa-page-error">{message}</div> : null}
@@ -5068,13 +5108,13 @@ function AdminAccounts() {
                       <td>
                         {self ? (
                           <span className="fa-account-protected"><ShieldCheck size={14} />当前账号受保护</span>
-                        ) : (
+                        ) : canManageAccounts ? (
                           <div className="fa-inline-actions">
                             <button type="button" title="编辑账号" onClick={() => openEdit(account)}><Pencil size={14} /></button>
                             <button type="button" title="重置密码" onClick={() => openReset(account)}><RotateCcw size={14} /></button>
                             <button type="button" title="删除账号" onClick={() => void removeAccount(account)}><Trash2 size={14} /></button>
                           </div>
-                        )}
+                        ) : null}
                       </td>
                     </tr>
                   );
@@ -5710,15 +5750,59 @@ function AdminSiteSettings() {
   );
 }
 
+function announcementEnabled(value: unknown) {
+  return value === true || value === 1 || value === "1";
+}
+
+function announcementSortValue(value: unknown) {
+  const numeric = typeof value === "number" ? value : Number(value);
+  return Number.isInteger(numeric) && numeric >= -100000 && numeric <= 100000
+    ? numeric
+    : 0;
+}
+
+function parseAnnouncementSort(value: string) {
+  const trimmed = value.trim();
+  if (!/^-?\d+$/u.test(trimmed)) return null;
+  const numeric = Number(trimmed);
+  if (!Number.isInteger(numeric) || numeric < -100000 || numeric > 100000) return null;
+  return numeric;
+}
+
+function announcementTime(value: string) {
+  const parsed = Date.parse(value.includes("T") ? value : value.replace(" ", "T"));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function compareAnnouncementRows(
+  left: AnnouncementHistoryItem,
+  right: AnnouncementHistoryItem,
+) {
+  const visible = Number(announcementEnabled(right.isVisible)) - Number(announcementEnabled(left.isVisible));
+  if (visible) return visible;
+  const pinned = Number(announcementEnabled(right.isPinned)) - Number(announcementEnabled(left.isPinned));
+  if (pinned) return pinned;
+  const sort = announcementSortValue(left.sortOrder) - announcementSortValue(right.sortOrder);
+  if (sort) return sort;
+  const time = announcementTime(right.publishedAt) - announcementTime(left.publishedAt);
+  if (time) return time;
+  return String(right.id ?? "").localeCompare(String(left.id ?? ""));
+}
+
 function normalizeHistory(value: unknown): AnnouncementHistoryItem[] {
-  if (Array.isArray(value)) return value as AnnouncementHistoryItem[];
-  if (
-    value &&
-    typeof value === "object" &&
-    Array.isArray((value as { items?: unknown }).items)
-  )
-    return (value as { items: AnnouncementHistoryItem[] }).items;
-  return [];
+  const items = Array.isArray(value)
+    ? (value as AnnouncementHistoryItem[])
+    : value &&
+        typeof value === "object" &&
+        Array.isArray((value as { items?: unknown }).items)
+      ? (value as { items: AnnouncementHistoryItem[] }).items
+      : [];
+  return items.map((item) => ({
+    ...item,
+    isVisible: announcementEnabled(item.isVisible),
+    isPinned: announcementEnabled(item.isPinned),
+    sortOrder: announcementSortValue(item.sortOrder),
+  }));
 }
 
 function AdminAnnouncement() {
@@ -5735,10 +5819,11 @@ function AdminAnnouncement() {
   });
   const [dialogOpen, setDialogOpen] = useState(false);
   const [keyword, setKeyword] = useState("");
+  const [sortDrafts, setSortDrafts] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const load = () => {
-    setLoading(true);
+  const load = (silent = false) => {
+    if (!silent) setLoading(true);
     void Promise.all([
       adminRequest<AnnouncementState>("/api/admin/announcement"),
       adminRequest<unknown>(
@@ -5758,7 +5843,9 @@ function AdminAnnouncement() {
         setHistory(normalizeHistory(historyValue));
       })
       .catch(() => undefined)
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!silent) setLoading(false);
+      });
   };
   useEffect(() => {
     load();
@@ -5819,15 +5906,43 @@ function AdminAnnouncement() {
     }
   };
   const historyAction = async (path: string, options: RequestInit = {}) => {
-    await adminRequest(path, options);
-    load();
+    try {
+      await adminRequest(path, options);
+    } catch {
+      // 错误提示由 adminRequest 统一处理，失败后重新读取服务端状态。
+    } finally {
+      load(true);
+    }
+  };
+  const orderedHistory = [...history].sort(compareAnnouncementRows);
+  const commitSort = (item: AnnouncementHistoryItem) => {
+    const key = String(item.id);
+    const raw = sortDrafts[key];
+    if (raw === undefined) return;
+    const next = parseAnnouncementSort(raw);
+    setSortDrafts((current) => {
+      const copy = { ...current };
+      delete copy[key];
+      return copy;
+    });
+    if (next === null || next === announcementSortValue(item.sortOrder)) return;
+    setHistory((rows) =>
+      rows.map((row) => (row.id === item.id ? { ...row, sortOrder: next } : row)),
+    );
+    void historyAction(
+      "/api/admin/announcements/history/" + item.id + "/display",
+      {
+        method: "PATCH",
+        body: JSON.stringify({ sortOrder: next }),
+      },
+    );
   };
   return (
     <div className="fa-page">
       <PageHeading
         eyebrow="CONTENT CENTER"
         title="公告管理"
-        description="发布当前公告、维护历史归档，并控制公告栏的展示顺序。"
+        description="发布公告，并决定哪些历史公告出现在前台、按什么顺序排列。"
         action={
           <PrimaryButton onClick={openNew}>
             <Plus size={15} />
@@ -5841,9 +5956,9 @@ function AdminAnnouncement() {
             <div className="fa-panel-title">
               <Bell size={18} />
               <h2>当前公告</h2>
-              <span className="fa-pill published">正在展示</span>
+              <span className="fa-pill published">最新发布</span>
             </div>
-            <p>保存后会同步到前台侧边栏公告组件。</p>
+            <p>发布后会写入历史记录，并出现在公告栏最前面。已置顶的公告仍然排在它之前。</p>
           </div>
           <div className="fa-meta-stack">
             <span>存储：{current.storage ?? "MySQL"}</span>
@@ -5882,7 +5997,7 @@ function AdminAnnouncement() {
               <h2>历史公告</h2>
               <span>{history.length} 条记录</span>
             </div>
-            <p>历史版本可以重新发布，也可以单独控制公告栏展示、置顶与排序。</p>
+            <p>打开「公告栏」后，这条会出现在前台。侧边栏先显示排在最前的一条，其余历史公告通过「了解更多」展开。数字越小越靠前，置顶始终在最前。下面的列表与前台顺序一致。</p>
           </div>
           <div className="fa-history-search">
             <Search size={15} />
@@ -5894,7 +6009,7 @@ function AdminAnnouncement() {
               }}
               placeholder="搜索内容"
             />
-            <button type="button" onClick={load} title="搜索">
+            <button type="button" onClick={() => load()} title="搜索">
               <RefreshCw size={14} />
             </button>
           </div>
@@ -5904,9 +6019,9 @@ function AdminAnnouncement() {
             <thead>
               <tr>
                 <th>公告内容</th>
-                <th>公告栏</th>
-                <th>排序</th>
-                <th>置顶</th>
+                <th title="是否出现在前台公告栏">公告栏</th>
+                <th title="数字越小越靠前">排序</th>
+                <th title="置顶后始终排在最前">置顶</th>
                 <th>发布时间</th>
                 <th>操作</th>
               </tr>
@@ -5921,8 +6036,8 @@ function AdminAnnouncement() {
                     </div>
                   </td>
                 </tr>
-              ) : history.length ? (
-                history.map((item) => {
+              ) : orderedHistory.length ? (
+                orderedHistory.map((item) => {
                   const readOnly = Boolean(item.readOnly);
                   return (
                   <tr key={String(item.id)}>
@@ -5937,25 +6052,37 @@ function AdminAnnouncement() {
                     <td>
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={item.isVisible}
+                        aria-label={item.isVisible ? "从公告栏移除" : "显示在公告栏"}
+                        title={item.isVisible ? "从公告栏移除" : "显示在公告栏"}
                         disabled={readOnly}
                         className={
                           "fa-switch " + (item.isVisible ? "is-on" : "")
                         }
-                        onClick={() =>
+                        onClick={() => {
+                          const nextVisible = !item.isVisible;
+                          setHistory((rows) =>
+                            rows.map((row) =>
+                              row.id === item.id
+                                ? {
+                                    ...row,
+                                    isVisible: nextVisible,
+                                    isPinned: nextVisible ? row.isPinned : false,
+                                  }
+                                : row,
+                            ),
+                          );
                           void historyAction(
                             "/api/admin/announcements/history/" +
                               item.id +
                               "/display",
                             {
                               method: "PATCH",
-                              body: JSON.stringify({
-                                isVisible: !item.isVisible,
-                                isPinned: item.isPinned,
-                                sortOrder: item.sortOrder,
-                              }),
+                              body: JSON.stringify({ isVisible: nextVisible }),
                             },
-                          )
-                        }
+                          );
+                        }}
                       >
                         <span />
                       </button>
@@ -5964,33 +6091,23 @@ function AdminAnnouncement() {
                       <input
                         className="fa-sort-input"
                         type="number"
+                        inputMode="numeric"
+                        aria-label="排序，数字越小越靠前"
+                        title="数字越小越靠前"
                         disabled={readOnly}
-                        value={item.sortOrder}
+                        value={sortDrafts[String(item.id)] ?? String(item.sortOrder)}
                         onChange={(event) => {
-                          const value = Number(event.target.value);
-                          setHistory((rows) =>
-                            rows.map((row) =>
-                              row.id === item.id
-                                ? { ...row, sortOrder: value }
-                                : row,
-                            ),
-                          );
+                          const key = String(item.id);
+                          const value = event.target.value;
+                          setSortDrafts((current) => ({ ...current, [key]: value }));
                         }}
-                        onBlur={() =>
-                          void historyAction(
-                            "/api/admin/announcements/history/" +
-                              item.id +
-                              "/display",
-                            {
-                              method: "PATCH",
-                              body: JSON.stringify({
-                                isVisible: item.isVisible,
-                                isPinned: item.isPinned,
-                                sortOrder: item.sortOrder,
-                              }),
-                            },
-                          )
-                        }
+                        onBlur={() => commitSort(item)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                          }
+                        }}
                       />
                     </td>
                     <td>
@@ -6000,21 +6117,31 @@ function AdminAnnouncement() {
                         className={
                           "fa-pin-button " + (item.isPinned ? "is-on" : "")
                         }
-                        onClick={() =>
+                        aria-pressed={item.isPinned}
+                        onClick={() => {
+                          const nextPinned = !item.isPinned;
+                          setHistory((rows) =>
+                            rows.map((row) => {
+                              if (row.id === item.id) {
+                                return {
+                                  ...row,
+                                  isPinned: nextPinned,
+                                  isVisible: nextPinned ? true : row.isVisible,
+                                };
+                              }
+                              return nextPinned ? { ...row, isPinned: false } : row;
+                            }),
+                          );
                           void historyAction(
                             "/api/admin/announcements/history/" +
                               item.id +
                               "/display",
                             {
                               method: "PATCH",
-                              body: JSON.stringify({
-                                isVisible: item.isVisible,
-                                isPinned: !item.isPinned,
-                                sortOrder: item.sortOrder,
-                              }),
+                              body: JSON.stringify({ isPinned: nextPinned }),
                             },
-                          )
-                        }
+                          );
+                        }}
                       >
                         {item.isPinned ? "已置顶" : "置顶"}
                       </button>
