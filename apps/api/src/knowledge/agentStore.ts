@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { pool } from "./repository.js";
+import { libraryIdsAreGrantable } from "./grantScope.js";
 import { config } from "../config.js";
 import type { KbScope } from "./types.js";
 
@@ -158,11 +159,28 @@ function parseStoredStringList(value: unknown): string[] {
 }
 
 /**
- * 解析库里可能以 JSON 数组字符串、逗号分隔字符串或数组三种形态存储的库 ID 列表字段
+ * 解析库 ID 列表。JSON 列会被驱动还原成数字数组，不能走字符串列表解析，
+ * 否则数字会被滤掉，非空授权读出来变成空数组。
+ * 兼容 JSON 字符串与历史逗号分隔字符串。
  */
 function parseStoredNumberList(value: unknown): number[] {
-	return parseStoredStringList(value)
-		.map((item) => Number(item))
+	let items: unknown = value;
+	if (typeof value === "string") {
+		const trimmed = value.trim();
+		if (!trimmed) return [];
+		if (trimmed.startsWith("[")) {
+			try {
+				items = JSON.parse(trimmed) as unknown;
+			} catch {
+				items = trimmed.split(",");
+			}
+		} else {
+			items = trimmed.split(",");
+		}
+	}
+	if (!Array.isArray(items)) return [];
+	return items
+		.map((item) => Number(typeof item === "string" ? item.trim() : item))
 		.filter((item) => Number.isInteger(item) && item > 0);
 }
 
@@ -300,17 +318,22 @@ export async function approveKbDeviceRequest(
 		if (validGrantedScopes.length === 0) {
 			throw new KbAgentError("invalid_scope", "至少需要授予一项客户端申请过的权限 (如 kb:read)", 400);
 		}
-		// 授权的库必须真实存在且归属当前用户，防止把别人的库写进授权范围
-		if (allowedLibraryIds.length > 0) {
-			const [libRows] = await connection.execute<RowDataPacket[]>(
-				`SELECT id FROM knowledge_bases WHERE owner_user_id = ? AND id IN (${allowedLibraryIds.map(() => "?").join(",")})`,
-				[userId, ...allowedLibraryIds],
-			);
-			const ownedIds = new Set(libRows.map((row) => Number(row.id)));
-			const invalid = allowedLibraryIds.filter((id) => !ownedIds.has(id));
-			if (invalid.length > 0) {
-				throw new KbAgentError("invalid_target", "授权范围包含不存在的知识库或非本人知识库", 403);
-			}
+		// 空列表不再表示全部库。非空时只接受未删除、且本人拥有或已成为成员的库。
+		if (allowedLibraryIds.length === 0) {
+			throw new KbAgentError("invalid_target", "至少选择一个知识库", 400);
+		}
+		const [libRows] = await connection.execute<RowDataPacket[]>(
+			`SELECT k.id
+			 FROM knowledge_bases k
+			 LEFT JOIN kb_members m ON m.library_id = k.id AND m.user_id = ?
+			 WHERE k.deleted_at IS NULL
+			   AND k.id IN (${allowedLibraryIds.map(() => "?").join(",")})
+			   AND (k.owner_user_id = ? OR m.user_id IS NOT NULL)`,
+			[userId, ...allowedLibraryIds, userId],
+		);
+		const invalid = libraryIdsAreGrantable(allowedLibraryIds, libRows.map((row) => Number(row.id)));
+		if (invalid.length > 0) {
+			throw new KbAgentError("invalid_target", "授权范围包含不存在的知识库或你不能访问的知识库", 403);
 		}
 
 		// 生成 32 字节高熵访问 Token

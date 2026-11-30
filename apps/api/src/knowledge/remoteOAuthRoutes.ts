@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 import { Router } from "express";
 import { z } from "zod";
@@ -7,12 +7,15 @@ import { config } from "../config.js";
 import type { RowDataPacket } from "mysql2/promise";
 import { pool } from "../db.js";
 import type { KbScope } from "./types.js";
+import { KB_DEFAULTS } from "./constants.js";
+import { libraryIdsAreGrantable } from "./grantScope.js";
 import { ALL_KB_SCOPES, DEFAULT_KB_SCOPES, SENSITIVE_KB_SCOPES, KbAgentError } from "./agentStore.js";
 import {
 	createAuthorizationCode,
 	exchangeAuthorizationCode,
 	getOAuthClient,
 	getOAuthClientSecretHash,
+	PKCE_MIN_CHALLENGE_LENGTH,
 	registerOAuthClient,
 	revokeOAuthToken,
 	rotateRefreshToken,
@@ -23,6 +26,16 @@ export const remoteOAuthRoutes = Router();
 
 function sha256Hex(value: string): string {
 	return createHash("sha256").update(value).digest("hex");
+}
+
+/**
+ * 常量时间比较，避免通过响应耗时逐字节猜测 client_secret 哈希。
+ * 长度不等直接返回 false（长度本身不是秘密）。
+ */
+function safeEqualHex(a: string, b: string): boolean {
+	const left = Buffer.from(a, "utf8");
+	const right = Buffer.from(b, "utf8");
+	return left.length === right.length && timingSafeEqual(left, right);
 }
 
 /**
@@ -42,7 +55,7 @@ async function assertClientAuthenticated(
 	if (client.isConfidential) {
 		const clientSecret = String(req.body.client_secret ?? "").trim();
 		const secretHash = await getOAuthClientSecretHash(clientId);
-		if (!clientSecret || !secretHash || sha256Hex(clientSecret) !== secretHash) {
+		if (!clientSecret || !secretHash || !safeEqualHex(sha256Hex(clientSecret), secretHash)) {
 			res.status(401).json({ error: "invalid_client", error_description: "机密客户端必须提供有效的 client_secret" });
 			return { ok: false };
 		}
@@ -59,12 +72,45 @@ function handleOAuthError(res: Response, error: unknown, next: NextFunction) {
 	next(error);
 }
 
+/**
+ * RFC 6749 §4.1.2.1：redirect_uri 已通过校验后，authorize 阶段的错误必须回跳客户端
+ * 并带上 error/error_description/state。否则 OAuth 客户端拿不到错误（也拿不到 state），
+ * 用户只会看到一个 JSON 错误页，整个授权流程卡死。
+ */
+function redirectOAuthError(
+	res: Response,
+	redirectUri: string,
+	error: string,
+	description: string,
+	state: string,
+): void {
+	try {
+		const url = new URL(redirectUri);
+		url.searchParams.set("error", error);
+		url.searchParams.set("error_description", description);
+		if (state) url.searchParams.set("state", state);
+		res.redirect(url.toString());
+	} catch {
+		// redirect_uri 无法解析时只能退回 JSON，宁可少跳一次也不能跳到未校验地址
+		res.status(400).json({ error, error_description: description });
+	}
+}
+
 // 工具函数：获取基础 Issuer URL
 function getIssuer(req: Request): string {
 	const origin = publicRequestOrigin(req);
 	const host = origin.host || `localhost:${config.port}`;
 	return `${origin.protocol}://${host}`;
 }
+
+/**
+ * 元数据里声明的 scope 必须与 POST /consent 真正能签发的集合一致。
+ * 敏感 scope（发布/分享/删除/导出）只能由用户在前台单独确认，永远不会经 OAuth 静默授予，
+ * 若仍写进 scopes_supported，客户端会据此申请然后收 invalid_scope。
+ */
+const OAUTH_GRANTABLE_SCOPES: readonly string[] = ALL_KB_SCOPES.filter(
+	(scope) => !(SENSITIVE_KB_SCOPES as readonly string[]).includes(scope),
+);
 
 // =============================================================================
 // 1. RFC 8414 授权服务器元数据发现
@@ -81,7 +127,7 @@ export const oauthMetadataHandler: RequestHandler = (req: Request, res: Response
 		grant_types_supported: ["authorization_code", "refresh_token"],
 		code_challenge_methods_supported: ["S256"],
 		token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
-		scopes_supported: [...ALL_KB_SCOPES],
+		scopes_supported: [...OAUTH_GRANTABLE_SCOPES],
 		service_documentation: `${issuer}/docs/remote-mcp.md`,
 	});
 };
@@ -94,7 +140,7 @@ export const oauthResourceMetadataHandler: RequestHandler = (req: Request, res: 
 	res.json({
 		resource: `${issuer}/mcp/knowledge`,
 		authorization_servers: [issuer],
-		scopes_supported: [...ALL_KB_SCOPES],
+		scopes_supported: [...OAUTH_GRANTABLE_SCOPES],
 		bearer_methods_supported: ["header"],
 	});
 };
@@ -160,13 +206,25 @@ remoteOAuthRoutes.get("/authorize", async (req: Request, res: Response, next: Ne
 			return;
 		}
 
+		// 以下错误发生在 redirect_uri 通过校验之后：按 RFC 6749 §4.1.2.1 必须回跳客户端
 		if (responseType !== "code") {
-			res.status(400).json({ error: "unsupported_response_type", error_description: "仅支持 response_type=code" });
+			redirectOAuthError(res, redirectUri, "unsupported_response_type", "仅支持 response_type=code", state);
 			return;
 		}
 
 		if (!codeChallenge) {
-			res.status(400).json({ error: "invalid_request", error_description: "必须提供 code_challenge (PKCE 强制要求)" });
+			redirectOAuthError(res, redirectUri, "invalid_request", "必须提供 code_challenge (PKCE 强制要求)", state);
+			return;
+		}
+
+		// PKCE 只实现 S256：把 method 校验提前到 authorize 阶段，避免用户走完同意页才被 /consent 拒绝。
+		if (codeChallengeMethod !== "S256") {
+			redirectOAuthError(res, redirectUri, "invalid_request", "仅支持 code_challenge_method=S256", state);
+			return;
+		}
+
+		if (codeChallenge.length < PKCE_MIN_CHALLENGE_LENGTH) {
+			redirectOAuthError(res, redirectUri, "invalid_request", "code_challenge 长度不足", state);
 			return;
 		}
 
@@ -204,8 +262,8 @@ remoteOAuthRoutes.post("/consent", async (req: Request, res: Response, next: Nex
 			code_challenge: z.string().trim().min(1),
 			code_challenge_method: z.string().trim().default("S256"),
 			state: z.string().trim().optional(),
-			scopes: z.array(z.string()).default([...DEFAULT_KB_SCOPES]),
-			allowed_library_ids: z.array(z.number()).default([]),
+			scopes: z.array(z.string()).optional(),
+			allowed_library_ids: z.array(z.number().int().positive()).min(1).max(KB_DEFAULTS.MAX_LIBRARIES_PER_USER),
 		});
 
 		const body = schema.parse(req.body);
@@ -221,26 +279,46 @@ remoteOAuthRoutes.post("/consent", async (req: Request, res: Response, next: Nex
 			return;
 		}
 
-		// 过滤合法 scopes；敏感 scope（发布/分享/删除/导出）不允许通过 OAuth 静默签发
-		const validScopes = body.scopes.filter(
-			(s): s is KbScope => (ALL_KB_SCOPES as readonly string[]).includes(s) && !(SENSITIVE_KB_SCOPES as readonly string[]).includes(s),
+		// scope 处理分两类，不能混为一谈：
+		// 1) 系统压根不认识的 scope 是客户端参数错误 → RFC 6749 §4.1.2.1 要求回 invalid_scope，
+		//    静默替换成 kb:read 等于签发了用户没请求的权限，客户端还无从得知。
+		// 2) 敏感 scope（发布/分享/删除/导出）只在用户于前台逐次确认时才生效，OAuth 授权
+		//    不授予，属于「授权服务器缩减授权范围」；RFC 6749 §3.3 允许，前提是令牌响应里
+		//    回带最终的 scope —— exchangeAuthorizationCode / rotateRefreshToken 都做了。
+		const requestedScopes = body.scopes ?? [...DEFAULT_KB_SCOPES];
+		const unknownScopes = requestedScopes.filter((s) => !(ALL_KB_SCOPES as readonly string[]).includes(s));
+		if (unknownScopes.length > 0) {
+			res.status(400).json({
+				error: "invalid_scope",
+				error_description: `不支持的 scope: ${unknownScopes.join(", ")}`,
+			});
+			return;
+		}
+		const validScopes = requestedScopes.filter(
+			(s): s is KbScope => !(SENSITIVE_KB_SCOPES as readonly string[]).includes(s),
 		);
 		if (validScopes.length === 0) {
-			validScopes.push("kb:read");
+			res.status(400).json({
+				error: "invalid_scope",
+				error_description: "至少需要授予一项可经 OAuth 申请的操作权限（如 kb:read）",
+			});
+			return;
 		}
 
-		// [209] 授权的库必须真实存在且归属当前用户，防止把别人的库写进授权范围
-		if (body.allowed_library_ids.length > 0) {
-			const [libRows] = await pool.query<RowDataPacket[]>(
-				`SELECT id FROM knowledge_bases WHERE owner_user_id = ? AND id IN (${body.allowed_library_ids.map(() => "?").join(",")})`,
-				[user.id, ...body.allowed_library_ids],
-			);
-			const ownedIds = new Set(libRows.map((row) => Number(row.id)));
-			const invalid = body.allowed_library_ids.filter((id) => !ownedIds.has(id));
-			if (invalid.length > 0) {
-				res.status(403).json({ error: "invalid_target", error_description: "授权范围包含不存在的知识库或非本人知识库" });
-				return;
-			}
+		// 授权的库必须未删除，且当前用户是拥有者或成员。空列表已由 schema.min(1) 拒绝。
+		const [libRows] = await pool.query<RowDataPacket[]>(
+			`SELECT k.id
+			 FROM knowledge_bases k
+			 LEFT JOIN kb_members m ON m.library_id = k.id AND m.user_id = ?
+			 WHERE k.deleted_at IS NULL
+			   AND k.id IN (${body.allowed_library_ids.map(() => "?").join(",")})
+			   AND (k.owner_user_id = ? OR m.user_id IS NOT NULL)`,
+			[user.id, ...body.allowed_library_ids, user.id],
+		);
+		const invalid = libraryIdsAreGrantable(body.allowed_library_ids, libRows.map((row) => Number(row.id)));
+		if (invalid.length > 0) {
+			res.status(403).json({ error: "invalid_target", error_description: "授权范围包含不存在的知识库或你不能访问的知识库" });
+			return;
 		}
 
 		const code = await createAuthorizationCode({
@@ -333,13 +411,6 @@ remoteOAuthRoutes.post("/token", async (req: Request, res: Response, next: NextF
 
 		res.status(400).json({ error: "unsupported_grant_type", error_description: `不支持的 grant_type: ${grantType}` });
 	} catch (error) {
-		if (error instanceof KbAgentError) {
-			res.status(error.status).json({
-				error: error.code,
-				error_description: error.message,
-			});
-			return;
-		}
 		handleOAuthError(res, error, next);
 	}
 });

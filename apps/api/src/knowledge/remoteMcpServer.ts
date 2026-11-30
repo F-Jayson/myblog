@@ -26,6 +26,7 @@ import {
 import { getDocumentDetail, getShareLinkById } from "./repository.js";
 import { getKbGrantByToken, withIdempotency, type KbAgentGrant } from "./agentStore.js";
 import { KbAccessDeniedError, KbNotFoundError, KbVersionConflictError } from "./errors.js";
+import { grantAllowsLibrary } from "./grantScope.js";
 
 export const remoteMcpRouter = Router();
 
@@ -38,6 +39,23 @@ interface RemoteMcpSession {
 }
 
 const activeSessions = new Map<string, RemoteMcpSession>();
+
+// 会话表上限：SSE 是长连接，异常断网（进程被杀、NAT 超时、代理层丢弃）时
+// req 的 close 事件不保证到达，只靠事件回调兜底会让 Map 无界增长。
+// 这里在每次建连时做一次零定时器裁剪，并给硬上限兜底。
+const MAX_ACTIVE_SESSIONS = 200;
+
+function pruneActiveSessions(now = Date.now()): void {
+	for (const [id, session] of activeSessions) {
+		const expiresMs = Date.parse(session.grant.expiresAt);
+		// 授权已过期的会话不可能再通过 POST 复核，留着只占内存
+		if (Number.isFinite(expiresMs) && expiresMs <= now) {
+			activeSessions.delete(id);
+			void session.server.close().catch(() => undefined);
+			void session.transport.close().catch(() => undefined);
+		}
+	}
+}
 
 function textResponse(text: string, isError = false) {
 	return {
@@ -80,9 +98,27 @@ function assertScope(grant: KbAgentGrant, requiredScope: string) {
  * 校验知识库在授权范围内辅助
  */
 function assertLibrary(grant: KbAgentGrant, libraryId: number) {
-	if (grant.allowedLibraryIds && grant.allowedLibraryIds.length > 0 && !grant.allowedLibraryIds.includes(libraryId)) {
+	if (!grantAllowsLibrary(grant.allowedLibraryIds, libraryId)) {
 		throw new KbAccessDeniedError(`知识库 ID ${libraryId} 不在该客户端授权访问列表中`);
 	}
+}
+
+/**
+ * 集合相等比较：scopes / allowedLibraryIds 是「集合」语义，顺序不应影响判定。
+ * 用 join(',') 直接比较会把 ["kb:read","kb:write"] 与 ["kb:write","kb:read"] 判成不同，
+ * 导致已建立的长连接被无谓地踢掉。
+ */
+function sameScopeSet<T extends string | number>(
+	a: readonly T[] | null | undefined,
+	b: readonly T[] | null | undefined,
+): boolean {
+	const left = new Set<T>(a ?? []);
+	const right = new Set<T>(b ?? []);
+	if (left.size !== right.size) return false;
+	for (const item of left) {
+		if (!right.has(item)) return false;
+	}
+	return true;
 }
 
 /**
@@ -98,8 +134,9 @@ export function createRemoteKnowledgeMcpServer(grant: KbAgentGrant): McpServer {
 
 	// 1. kb_status
 	server.tool("kb_status", "查看当前远程连接状态、授权账号、库范围与 Scope 列表", {}, async () => {
+		const libraryLabel = grant.allowedLibraryIds.length > 0 ? grant.allowedLibraryIds.join(", ") : "无";
 		return textResponse(
-			`[远程知识库 MCP 已连接]\n客户端名称: ${grant.clientName}\n授权账号: ${grant.user?.nickname || grant.user?.username} (ID: ${userId})\n授权知识库: ${grant.allowedLibraryIds.length > 0 ? grant.allowedLibraryIds.join(", ") : "全部库"}\n生效 Scope: ${grant.scopes.join(", ")}\n有效期至: ${grant.expiresAt}`,
+			`[远程知识库 MCP 已连接]\n客户端名称: ${grant.clientName}\n授权账号: ${grant.user?.nickname || grant.user?.username} (ID: ${userId})\n授权知识库: ${libraryLabel}\n生效 Scope: ${grant.scopes.join(", ")}\n有效期至: ${grant.expiresAt}`,
 		);
 	});
 
@@ -112,9 +149,7 @@ export function createRemoteKnowledgeMcpServer(grant: KbAgentGrant): McpServer {
 			try {
 				assertScope(grant, "kb:read");
 				const list = await listUserLibraries(userId);
-				const filtered = grant.allowedLibraryIds.length > 0
-					? list.filter((l) => grant.allowedLibraryIds.includes(l.id))
-					: list;
+				const filtered = list.filter((library) => grantAllowsLibrary(grant.allowedLibraryIds, library.id));
 				return jsonResponse({
 					total: filtered.length,
 					items: filtered,
@@ -155,10 +190,8 @@ export function createRemoteKnowledgeMcpServer(grant: KbAgentGrant): McpServer {
 				assertScope(grant, "kb:read");
 				if (libraryId) assertLibrary(grant, libraryId);
 				const results = await searchKnowledge(userId, query, libraryId);
-				// 授权范围限定了库时，检索结果必须裁剪到允许的库集合，避免越权命中
-				const scopedResults = grant.allowedLibraryIds.length > 0
-					? results.filter((item) => grant.allowedLibraryIds.includes(item.libraryId))
-					: results;
+				// 未传 libraryId 时检索会扫过用户全部可见库，返回前必须裁到授权列表；空列表不放行任何库
+				const scopedResults = results.filter((item) => grantAllowsLibrary(grant.allowedLibraryIds, item.libraryId));
 				return jsonResponse(scopedResults);
 			} catch (err) {
 				return handleFailure(err);
@@ -205,7 +238,7 @@ export function createRemoteKnowledgeMcpServer(grant: KbAgentGrant): McpServer {
 					grant.id,
 					"doc_create",
 					idempotencyKey,
-					{ libraryId, parentId, kind, title },
+					{ libraryId, parentId, kind, title, markdown },
 					async () => {
 						const doc = await createKnowledgeDocument(userId, {
 							libraryId,
@@ -251,7 +284,7 @@ export function createRemoteKnowledgeMcpServer(grant: KbAgentGrant): McpServer {
 					grant.id,
 					"doc_update",
 					idempotencyKey,
-					{ documentId, expectedVersion, title },
+					{ documentId, expectedVersion, title, markdown },
 					async () => {
 						const currentDoc = await getKnowledgeDocument(userId, documentId);
 						const saved = await saveKnowledgeDocument(userId, documentId, {
@@ -560,7 +593,21 @@ remoteMcpRouter.get("/sse", async (req: Request, res: Response) => {
 		}
 
 		const { grant, token } = authResult;
-		transport = new SSEServerTransport("/mcp/knowledge/messages", res);
+		// 建连前先裁剪：先清掉授权已过期的僵尸会话，再判断是否触及硬上限
+		pruneActiveSessions();
+		if (activeSessions.size >= MAX_ACTIVE_SESSIONS) {
+			res.status(503).json({
+				error: "mcp_session_limit",
+				message: "远程 MCP 会话数已达上限，请稍后重试",
+			});
+			return;
+		}
+		// endpoint 必须与真实挂载点一致：SSEServerTransport 只会把 pathname 写进
+		// endpoint 事件（它用 dummy base 解析后取 pathname），所以传相对路径 "/messages"
+		// 客户端会 POST 到站点根；写死 "/mcp/knowledge/messages" 则在挂载点变更或
+		// 反向代理改写前缀时失效。用 baseUrl 动态拼接两者兼顾。
+		const messagesEndpoint = `${req.baseUrl.replace(/\/+$/u, "")}/messages`;
+		transport = new SSEServerTransport(messagesEndpoint, res);
 		server = createRemoteKnowledgeMcpServer(grant);
 
 		sessionId = transport.sessionId;
@@ -614,21 +661,34 @@ remoteMcpRouter.post("/messages", async (req: Request, res: Response) => {
 			return;
 		}
 
+		// sessionId 会出现在 SSE 的 endpoint 事件里，属于可被转发/记入日志的值。
+		// 只有它，泄漏即可被他人复用该会话的全部工具能力（含写/发布/删除）；因此每次都要求
+		// 请求自带的 Bearer 与会话建立时的令牌完全一致。
+		const liveGrant = await extractGrant(req);
+		if (!liveGrant || liveGrant.token !== session.token) {
+			res.status(401).end("Bearer token does not match this MCP session");
+			return;
+		}
+
 		// 实时复核令牌状态 (改密、吊销后立即阻断)
 		const grantLive = await getKbGrantByToken(session.token);
 		if (!grantLive) {
 			activeSessions.delete(sessionId);
-			await session.transport.close();
+			// 只关 transport 会让 McpServer 实例与已注册 tool/notification 状态一直驻留；
+			// 两者都要显式释放，且 close 失败不能影响 401 响应。
+			await session.server.close().catch(() => undefined);
+			await session.transport.close().catch(() => undefined);
 			res.status(401).end("Token revoked or expired");
 			return;
 		}
 		// [206] 会话存活期间授权范围若被收紧（scopes/库范围快照变化），旧会话必须失效重建
 		if (
-			grantLive.scopes.join(",") !== session.grant.scopes.join(",") ||
-			grantLive.allowedLibraryIds.join(",") !== session.grant.allowedLibraryIds.join(",")
+			!sameScopeSet(grantLive.scopes, session.grant.scopes) ||
+			!sameScopeSet(grantLive.allowedLibraryIds, session.grant.allowedLibraryIds)
 		) {
 			activeSessions.delete(sessionId);
-			await session.transport.close();
+			await session.server.close().catch(() => undefined);
+			await session.transport.close().catch(() => undefined);
 			res.status(401).end("Grant scope changed, please reconnect");
 			return;
 		}
