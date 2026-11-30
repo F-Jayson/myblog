@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomInt, timingSafeEqual } from "node:crypto";
 
 export type EmailCodeScope = "register" | "reset";
 
@@ -8,9 +8,14 @@ export function commentEmailCodeDigest(code: string, scope: EmailCodeScope = "re
 	return createHash("sha256").update(material).digest("hex");
 }
 
+export function createEmailCode(nextInt: (min: number, max: number) => number = (min, max) => randomInt(min, max)) {
+	return String(nextInt(100000, 1000000));
+}
+
 export function emailCodeMatches(code: string, storedHash: string, scope: EmailCodeScope = "register") {
-	const expected = commentEmailCodeDigest(code, scope);
-	const actual = String(storedHash);
+	// timingSafeEqual 比较的是字节长度，必须先转成 Buffer 再比长度，否则多字节字符会抛 RangeError
+	const expected = Buffer.from(commentEmailCodeDigest(code, scope), "utf8");
+	const actual = Buffer.from(String(storedHash), "utf8");
 	if (expected.length !== actual.length) return false;
-	return timingSafeEqual(Buffer.from(expected), Buffer.from(actual));
+	return timingSafeEqual(expected, actual);
 }

@@ -239,13 +239,35 @@ CREATE TABLE IF NOT EXISTS comment_sessions (
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS comment_email_codes (
-  email VARCHAR(190) NOT NULL PRIMARY KEY,
+  email VARCHAR(190) NOT NULL,
+  scope VARCHAR(16) NOT NULL DEFAULT 'register',
   code_hash CHAR(64) NOT NULL,
   attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
   sent_at DATETIME NOT NULL,
   expires_at DATETIME NOT NULL,
+  PRIMARY KEY (email, scope),
   INDEX idx_comment_email_codes_expiry (expires_at)
 ) ENGINE=InnoDB;
+
+-- Older installs keyed only on email. Register and reset codes for the same
+-- address must be stored as separate rows.
+SET @blog_email_code_scope_sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'comment_email_codes' AND COLUMN_NAME = 'scope') = 0,
+  'ALTER TABLE comment_email_codes ADD COLUMN scope VARCHAR(16) NOT NULL DEFAULT ''register'' AFTER email',
+  'SELECT 1'
+);
+PREPARE blog_email_code_scope_statement FROM @blog_email_code_scope_sql;
+EXECUTE blog_email_code_scope_statement;
+DEALLOCATE PREPARE blog_email_code_scope_statement;
+
+SET @blog_email_code_pk_sql = IF(
+  (SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'comment_email_codes' AND CONSTRAINT_NAME = 'PRIMARY' AND COLUMN_NAME = 'scope') = 0,
+  'ALTER TABLE comment_email_codes DROP PRIMARY KEY, ADD PRIMARY KEY (email, scope)',
+  'SELECT 1'
+);
+PREPARE blog_email_code_pk_statement FROM @blog_email_code_pk_sql;
+EXECUTE blog_email_code_pk_statement;
+DEALLOCATE PREPARE blog_email_code_pk_statement;
 
 CREATE TABLE IF NOT EXISTS comment_stickers (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

@@ -2,7 +2,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type mysql from "mysql2/promise";
 import nodemailer from "nodemailer";
-import { commentEmailCodeDigest, emailCodeMatches, type EmailCodeScope } from "./emailCode.js";
+import { commentEmailCodeDigest, createEmailCode, emailCodeMatches, type EmailCodeScope } from "./emailCode.js";
 import { renderVerificationCodeEmail, renderNotificationEmail } from "./mailTemplates.js";
 import { resolveAccessSecret } from "./accessPassword.js";
 import { UserDeletionBlockedError, userOwnsKnowledgeData } from "./knowledge/index.js";
@@ -831,13 +831,13 @@ export async function registerCommentUser(input: {
 
 export async function requestCommentEmailCode(email: string, purpose = "注册验证码", scope: EmailCodeScope = "register") {
 	const normalized = email.trim().toLowerCase();
-	const code = String(Math.floor(100000 + Math.random() * 900000));
+	const code = createEmailCode();
 	const hash = commentEmailCodeDigest(code, scope);
 	await pool.execute(
-		`INSERT INTO comment_email_codes (email, code_hash, attempts, sent_at, expires_at)
-		 VALUES (?, ?, 0, NOW(), DATE_ADD(NOW(), INTERVAL ${COMMENT_EMAIL_CODE_TTL_MINUTES} MINUTE))
+		`INSERT INTO comment_email_codes (email, scope, code_hash, attempts, sent_at, expires_at)
+		 VALUES (?, ?, ?, 0, NOW(), DATE_ADD(NOW(), INTERVAL ${COMMENT_EMAIL_CODE_TTL_MINUTES} MINUTE))
 		 ON DUPLICATE KEY UPDATE code_hash = VALUES(code_hash), attempts = 0, sent_at = NOW(), expires_at = VALUES(expires_at)`,
-		[normalized, hash],
+		[normalized, scope, hash],
 	);
 	const settings = await commentMailSettings();
 	const siteUrl = process.env.CLIENT_ORIGIN || "https://blog.fjayson.com";
@@ -856,11 +856,11 @@ export async function requestCommentEmailCode(email: string, purpose = "注册�
 
 export async function verifyCommentEmailCode(email: string, code: string, scope: EmailCodeScope = "register") {
 	const normalized = email.trim().toLowerCase();
-	const [[row]] = await pool.query<RowDataPacket[]>("SELECT code_hash, attempts, expires_at FROM comment_email_codes WHERE email = ? LIMIT 1", [normalized]);
+	const [[row]] = await pool.query<RowDataPacket[]>("SELECT code_hash, attempts, expires_at FROM comment_email_codes WHERE email = ? AND scope = ? LIMIT 1", [normalized, scope]);
 	if (!row || Number(row.attempts) >= 5 || new Date(String(row.expires_at)).getTime() <= Date.now()) return false;
 	const valid = emailCodeMatches(code, String(row.code_hash), scope);
-	if (!valid) await pool.execute("UPDATE comment_email_codes SET attempts = attempts + 1 WHERE email = ?", [normalized]);
-	else await pool.execute("DELETE FROM comment_email_codes WHERE email = ?", [normalized]);
+	if (!valid) await pool.execute("UPDATE comment_email_codes SET attempts = attempts + 1 WHERE email = ? AND scope = ?", [normalized, scope]);
+	else await pool.execute("DELETE FROM comment_email_codes WHERE email = ? AND scope = ?", [normalized, scope]);
 	return valid;
 }
 
