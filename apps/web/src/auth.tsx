@@ -17,7 +17,7 @@ type AuthContextValue = {
 	openAuth: (mode?: AuthMode) => void;
 	closeAuth: () => void;
 	login: (username: string, password: string) => Promise<PublicUser>;
-	register: (input: { username: string; nickname: string; password: string; email?: string; emailCode?: string; avatar?: string }) => Promise<PublicUser>;
+	register: (input: { username: string; nickname: string; password: string; email?: string; emailCode?: string; avatar?: string; captchaId?: string; captchaCode?: string }) => Promise<PublicUser>;
 	resetPassword: (input: { account: string; emailCode: string; password: string }) => Promise<PublicUser>;
 	logout: () => Promise<void>;
 	refresh: () => Promise<void>;
@@ -100,7 +100,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		login: async (username, password) => { const result = await api.authLogin({ username, password }); setUser(result); setDialogOpen(false); return result; },
 		register: async (input) => { const result = await api.authRegister(input); const me = await api.authMe(); setUser(me); setDialogOpen(false); return result; },
 		resetPassword: async (input) => { const result = await api.authPasswordReset(input); setUser(result); setDialogOpen(false); return result; },
-		logout: async () => { await api.authLogout(); setUser(null); },
+		// 登出必须把本地状态清干净：api.authLogout 已经在 finally 里清 token，
+		// 但请求本身失败时它会抛错，若直接抛出则 setUser(null) 不执行、界面还显示已登录。
+		logout: async () => {
+			try {
+				await api.authLogout();
+			} finally {
+				setUser(null);
+			}
+		},
 		refresh,
 	}), [features, loading, settings, user]);
 
@@ -184,6 +192,8 @@ function AuthDialog({ open, mode, onModeChange, onClose }: { open: boolean; mode
 		if (mode === "register" && !features.registrationEnabled) { setError("管理员暂未开放用户注册"); return; }
 		if (mode === "register" && nickname.trim().length < 1) { setError("请输入昵称"); return; }
 		if (mode === "register" && settings.emailRegistrationEnabled && !/^\S+@\S+\.\S+$/u.test(email.trim())) { setError("请输入有效的邮箱地址"); return; }
+		if (mode === "register" && settings.emailRegistrationEnabled && !/^\d{6}$/u.test(emailCode.trim())) { setError("请输入 6 位邮箱验证码"); return; }
+		if (mode === "register" && !settings.emailRegistrationEnabled && captchaCode.trim().length !== 6) { setError("请输入 6 位图形验证码"); return; }
 		setBusy(true);
 		try {
 			let avatar = avatarChoice || avatarUrl.trim();
@@ -194,7 +204,7 @@ function AuthDialog({ open, mode, onModeChange, onClose }: { open: boolean; mode
 			}
 			if (mode === "login") await login(username.trim(), password);
 			else if (mode === "reset") await resetPassword({ account: username.trim(), emailCode: emailCode.trim(), password });
-			else await register({ username: username.trim(), nickname: nickname.trim(), password, email: email.trim() || undefined, emailCode: emailCode.trim() || undefined, avatar: avatar || undefined });
+			else await register({ username: username.trim(), nickname: nickname.trim(), password, email: email.trim() || undefined, emailCode: emailCode.trim() || undefined, avatar: avatar || undefined, captchaId, captchaCode: captchaCode.trim() });
 		} catch (reason) {
 			setError(reason instanceof Error ? reason.message : "操作失败，请稍后重试");
 		} finally { setAvatarUploading(false); setBusy(false); }
@@ -255,7 +265,7 @@ function AuthDialog({ open, mode, onModeChange, onClose }: { open: boolean; mode
 				{mode === "reset" ? <label><span>确认新密码</span><input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" placeholder="再次输入新密码" /></label> : null}
 				{mode === "register" ? <>
 					<label><span>邮箱 {settings.emailRegistrationEnabled ? <em>必填</em> : <small>可选</small>}</span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" placeholder="接收验证码和通知" /></label>
-					{settings.emailRegistrationEnabled ? <><CaptchaField code={captchaCode} onCodeChange={setCaptchaCode} onCaptchaIdChange={setCaptchaId} refreshKey={captchaEpoch} /><label><span>邮箱验证码</span><div className="auth-input-with-action"><input value={emailCode} onChange={(event) => setEmailCode(event.target.value)} inputMode="numeric" placeholder="请输入验证码" /><button type="button" disabled={codeBusy || codeCooldown > 0} onClick={() => void sendCode()}>{codeBusy ? "发送中" : codeCooldown ? `${codeCooldown}s` : "发送验证码"}</button></div></label></> : null}
+					{settings.emailRegistrationEnabled ? <><CaptchaField code={captchaCode} onCodeChange={setCaptchaCode} onCaptchaIdChange={setCaptchaId} refreshKey={captchaEpoch} /><label><span>邮箱验证码</span><div className="auth-input-with-action"><input value={emailCode} onChange={(event) => setEmailCode(event.target.value)} inputMode="numeric" placeholder="请输入验证码" /><button type="button" disabled={codeBusy || codeCooldown > 0} onClick={() => void sendCode()}>{codeBusy ? "发送中" : codeCooldown ? `${codeCooldown}s` : "发送验证码"}</button></div></label></> : <CaptchaField code={captchaCode} onCodeChange={setCaptchaCode} onCaptchaIdChange={setCaptchaId} refreshKey={captchaEpoch} />}
 					<div className="auth-avatar-field"><div className="auth-field-label"><span>头像</span><small>可选，不超过 3MB</small></div><div className="auth-avatar-options">
 						{settings.avatarPresets.slice(0, 18).map((preset) => <button type="button" key={preset} className={avatarChoice === preset ? "selected" : ""} title="选择预设头像" onClick={() => { setAvatarChoice(preset); setAvatarFile(null); setAvatarUrl(""); }}><img src={resolveMediaUrl(preset)} alt="" /></button>)}
 						{features.userCenterEnabled && features.imageHostingEnabled ? <><button type="button" className="auth-avatar-upload" title="上传头像" onClick={() => fileInput.current?.click()}><ImagePlus size={17} /><span>{avatarUploading ? "上传中" : avatarFile ? avatarFile.name : "上传"}</span></button><input ref={fileInput} hidden type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => chooseFile(event.target.files?.[0])} /></> : <small>头像文件上传已关闭</small>}

@@ -95,6 +95,7 @@ import { publicRequestOrigin, resolveClientIp } from "./clientIp.js";
 import { ImageRejectedError, promoteStoredImage, sniffImageMime } from "./imageSignature.js";
 import { emailCaptcha } from "./captcha.js";
 import { loginGate } from "./loginThrottle.js";
+import { registrationNeedsCaptcha, USER_PASSWORD_MIN_LENGTH } from "./registrationPolicy.js";
 import { KbError } from "./knowledge/errors.js";
 import {
 	archivePosts,
@@ -706,7 +707,7 @@ const commentRegistrationInput = z.object({
 	username: z.string().trim().min(3).max(64).regex(/^[a-zA-Z0-9_.-]+$/u).optional(),
 	account: z.string().trim().min(3).max(64).regex(/^[a-zA-Z0-9_.-]+$/u).optional(),
 	nickname: z.string().trim().min(1).max(120),
-	password: z.string().min(6).max(200),
+	password: z.string().min(USER_PASSWORD_MIN_LENGTH).max(200),
 	email: z.string().trim().email().max(190).optional().nullable(),
 	emailCode: z.string().trim().regex(/^\d{6}$/u).optional(),
 	avatar: z.string().trim().max(512).regex(/^(?:https?:\/\/|\/)/iu, "头像地址必须是 http(s) 或站内路径").optional().nullable(),
@@ -757,6 +758,10 @@ const registerCommentAccount: RequestHandler = async (req: RequestWithCommentUse
 		if (settings.emailRegistrationEnabled) {
 			if (!input.email || !input.emailCode || !(await verifyCommentEmailCode(input.email, input.emailCode))) { res.status(400).json({ error: "邮箱验证码错误或已过期" }); return; }
 		}
+		if (registrationNeedsCaptcha(settings.emailRegistrationEnabled) && !acceptEmailCaptcha(req, res)) return;
+		const attempt = beginScopedAttempt(req, res, "register", requestClientIp(req) || "unknown");
+		if (!attempt) return;
+		loginGate.fail("register", attempt.ip, attempt.account);
 		const avatar = input.avatar?.trim() || undefined;
 		const user = await registerCommentUser({ account, nickname: input.nickname, password: input.password, email: input.email, avatar, avatarSource: input.avatarSource, registrationIp: requestClientIp(req) });
 		const login = features.loginEnabled ? await authenticateCommentUser(account, input.password) : null;
@@ -2815,7 +2820,7 @@ const adminCommentUserUpdateInput = z.object({
 	isAdmin: z.boolean().optional(),
 	storageLocation: z.enum(["server", "cloudflare"]).nullable().optional(),
 });
-const adminCommentUserCreateInput = adminCommentUserBaseInput.extend({ password: z.string().min(6).max(200) }).refine((value) => Boolean(value.username?.trim() || value.account?.trim()), { message: "请输入用户账号", path: ["username"] });
+const adminCommentUserCreateInput = adminCommentUserBaseInput.extend({ password: z.string().min(USER_PASSWORD_MIN_LENGTH).max(200) }).refine((value) => Boolean(value.username?.trim() || value.account?.trim()), { message: "请输入用户账号", path: ["username"] });
 const adminCommentPasswordInput = z.object({ password: z.string().min(6).max(200) });
 function parseCommentUserId(value: string) { const id = Number(value); return Number.isSafeInteger(id) && id > 0 ? id : null; }
 function commentUserAccount(input: { username?: string; account?: string }) { return (input.account ?? input.username ?? "").trim(); }

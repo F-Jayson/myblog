@@ -158,12 +158,17 @@ function cachedRequest<T>(cacheKey: string, path: string): Promise<T> {
 }
 
 async function requestFirst<T>(paths: string[], init: RequestInit = {}): Promise<T> {
+	// 只有读取型请求才无条件换下一条路径；写请求必须先确认「这条路由不存在」，
+	// 否则首个路径超时（服务端可能已经执行完）再打第二条路径会造成重复提交。
+	const idempotent = !init.method || init.method === "GET" || init.method === "HEAD";
 	let lastError: unknown = null;
 	for (const path of paths) {
 		try {
 			return await request<T>(path, init);
 		} catch (error) {
 			lastError = error;
+			const status = (error as { status?: unknown } | null)?.status;
+			if (!idempotent && status !== 404 && status !== 405) throw error;
 		}
 	}
 	throw lastError instanceof Error ? lastError : new Error("公开内容接口暂不可用");
@@ -173,6 +178,19 @@ function unwrapPayload(value: unknown): unknown {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return value;
 	const record = value as Record<string, unknown>;
 	return record.data ?? record.item ?? record.result ?? value;
+}
+
+/** 解码 URL 末段文件名。非法转义（例如名字里带裸 %）不能抛 URIError 打断整个解析流程。 */
+function safeDecodeSegment(segment: string | undefined): string {
+	const value = (segment ?? "").trim();
+	if (!value) return "";
+	try { return decodeURIComponent(value); } catch { return value; }
+}
+
+/** 取出对象形态的载荷；服务端返回空体/错误体时给出空对象，避免调用方解引用 null 直接崩。 */
+function unwrapRecord<T>(value: unknown): T {
+	const unwrapped = unwrapPayload(value);
+	return (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped) ? unwrapped : {}) as T;
 }
 
 function mapClipboard(item: Record<string, unknown>): UserClipboard {
@@ -339,6 +357,34 @@ function normalizeAuthorProfile(value: unknown): AuthorProfilePayload | null {
 	return { author, heatmap };
 }
 
+export type StorageLocationState = {
+	storageLocation: "server" | "cloudflare" | null;
+	storageLocationSwitchedAt: string | null;
+	storageLocationSelected: boolean;
+	canSwitchLocation: boolean;
+	nextSwitchAvailableAt: string | null;
+	switchBlockReason: string | null;
+	activeMigration: StorageMigrationRecord | null;
+};
+
+export type StorageLocationSelectionResult = {
+	success: boolean;
+	storageLocation: "server" | "cloudflare";
+	limitBytes: number;
+};
+
+export type StorageLocationSwitchResult = {
+	success: boolean;
+	targetLocation: "server" | "cloudflare";
+	result?: {
+		totalFiles: number;
+		migratedFiles: number;
+		migratedBytes: number;
+	};
+};
+
+export type StorageMigrationProgress = { migration: StorageMigrationRecord | null };
+
 export const api = {
 	async site(): Promise<SiteData> {
 		return cachedRequest<SiteData>("site", "/api/site").catch(() => fallbackSite);
@@ -431,18 +477,24 @@ export const api = {
 		try {
 			const payload = await request<{ user?: PublicUser | null }>("/api/auth/me");
 			return payload.user ?? null;
-		} catch { clearUserToken(); return null; }
+		} catch (error) {
+			// 只有服务端明确否认这个 token 才清；5xx/超时/断网不代表登录态失效，
+			// 无条件清会让弱网用户被静默登出。
+			const status = (error as { status?: unknown } | null)?.status;
+			if (status === 401 || status === 403) clearUserToken();
+			return null;
+		}
 	},
 	async authLogin(input: { username: string; password: string }): Promise<PublicUser> {
 		const payload = await jsonRequest<{ token?: string; user?: PublicUser }>("/api/auth/login", "POST", input);
-		putUserToken(payload.token);
 		if (!payload.user) throw new Error("登录响应缺少用户信息");
+		putUserToken(payload.token);
 		return payload.user;
 	},
-	async authRegister(input: { username: string; nickname: string; password: string; email?: string; emailCode?: string; avatar?: string }): Promise<PublicUser> {
+	async authRegister(input: { username: string; nickname: string; password: string; email?: string; emailCode?: string; avatar?: string; captchaId?: string; captchaCode?: string }): Promise<PublicUser> {
 		const payload = await jsonRequest<{ token?: string; user?: PublicUser }>("/api/auth/register", "POST", input);
-		putUserToken(payload.token);
 		if (!payload.user) throw new Error("注册响应缺少用户信息");
+		putUserToken(payload.token);
 		return payload.user;
 	},
 	async authCaptcha() {
@@ -456,8 +508,8 @@ export const api = {
 	},
 	async authPasswordReset(input: { account: string; emailCode: string; password: string }): Promise<PublicUser> {
 		const payload = await jsonRequest<{ token?: string; user?: PublicUser }>("/api/auth/password-reset", "POST", input);
-		putUserToken(payload.token);
 		if (!payload.user) throw new Error("密码已重置，请使用新密码登录");
+		putUserToken(payload.token);
 		return payload.user;
 	},
 	async authLogout() {
@@ -514,64 +566,47 @@ export const api = {
 	},
 	async userSpace(): Promise<UserSpaceStats> {
 		const payload = await request<unknown>("/api/user/space");
-		const value = unwrapPayload(payload) as Record<string, any>;
+		// 服务端异常时 payload 可能是 null/字符串/数组，直接解引用会抛 TypeError 把用户中心整页打挂，
+		// 这里先收敛成普通对象再取值。
+		const unwrapped = unwrapPayload(payload);
+		const value = (unwrapped && typeof unwrapped === "object" && !Array.isArray(unwrapped) ? unwrapped : {}) as Record<string, unknown>;
 		return {
 			limitBytes: Number(value.limitBytes ?? value.limit ?? 30 * 1024 * 1024),
 			usedBytes: Number(value.usedBytes ?? value.used ?? 0),
 			remainingBytes: Number(value.remainingBytes ?? value.remaining ?? 0),
 			categories: (value.categories && typeof value.categories === "object") ? value.categories as Record<string, number> : {},
-			storageLocation: value.storageLocation ?? null,
-			storageLocationSwitchedAt: value.storageLocationSwitchedAt ?? null,
+			storageLocation: value.storageLocation === "cloudflare" ? "cloudflare" : value.storageLocation === "server" ? "server" : null,
+			storageLocationSwitchedAt: (value.storageLocationSwitchedAt as string | null | undefined) ?? null,
 			storageLocationSelected: Boolean(value.storageLocationSelected),
 			canSwitchLocation: Boolean(value.canSwitchLocation),
-			nextSwitchAvailableAt: value.nextSwitchAvailableAt ?? null,
-			switchBlockReason: value.switchBlockReason ?? null,
-			activeMigration: value.activeMigration ?? null,
+			nextSwitchAvailableAt: (value.nextSwitchAvailableAt as string | null | undefined) ?? null,
+			switchBlockReason: (value.switchBlockReason as string | null | undefined) ?? null,
+			activeMigration: (value.activeMigration as StorageMigrationRecord | null | undefined) ?? null,
 		};
 	},
-	async getStorageLocation(): Promise<{
-		storageLocation: "server" | "cloudflare" | null;
-		storageLocationSwitchedAt: string | null;
-		storageLocationSelected: boolean;
-		canSwitchLocation: boolean;
-		nextSwitchAvailableAt: string | null;
-		switchBlockReason: string | null;
-		activeMigration: StorageMigrationRecord | null;
-	}> {
-		const payload = await request<any>("/api/user/storage-location");
-		return unwrapPayload(payload) as any;
+	async getStorageLocation(): Promise<StorageLocationState> {
+		const payload = await request<unknown>("/api/user/storage-location");
+		return unwrapRecord<StorageLocationState>(payload);
 	},
-	async setInitialStorageLocation(location: "server" | "cloudflare"): Promise<{
-		success: boolean;
-		storageLocation: "server" | "cloudflare";
-		limitBytes: number;
-	}> {
-		const payload = await request<any>("/api/user/storage-location/initial", {
+	async setInitialStorageLocation(location: "server" | "cloudflare"): Promise<StorageLocationSelectionResult> {
+		const payload = await request<unknown>("/api/user/storage-location/initial", {
 			method: "POST",
 			body: JSON.stringify({ location }),
 			headers: { "content-type": "application/json" },
 		});
-		return unwrapPayload(payload) as any;
+		return unwrapRecord<StorageLocationSelectionResult>(payload);
 	},
-	async switchStorageLocation(targetLocation: "server" | "cloudflare", confirmLinkInvalidation: boolean): Promise<{
-		success: boolean;
-		targetLocation: "server" | "cloudflare";
-		result: {
-			totalFiles: number;
-			migratedFiles: number;
-			migratedBytes: number;
-		};
-	}> {
-		const payload = await request<any>("/api/user/storage-location/switch", {
+	async switchStorageLocation(targetLocation: "server" | "cloudflare", confirmLinkInvalidation: boolean): Promise<StorageLocationSwitchResult> {
+		const payload = await request<unknown>("/api/user/storage-location/switch", {
 			method: "POST",
 			body: JSON.stringify({ targetLocation, confirmLinkInvalidation }),
 			headers: { "content-type": "application/json" },
 		});
-		return unwrapPayload(payload) as any;
+		return unwrapRecord<StorageLocationSwitchResult>(payload);
 	},
-	async getStorageMigrationProgress(): Promise<{ migration: StorageMigrationRecord | null }> {
-		const payload = await request<any>("/api/user/storage-location/migration-progress");
-		return unwrapPayload(payload) as any;
+	async getStorageMigrationProgress(): Promise<StorageMigrationProgress> {
+		const payload = await request<unknown>("/api/user/storage-location/migration-progress");
+		return unwrapRecord<StorageMigrationProgress>(payload);
 	},
 	async userStorage(): Promise<UserStorageItem[]> {
 		const payload = await request<unknown>("/api/user/storage"); const value = unwrapPayload(payload);
@@ -595,10 +630,26 @@ export const api = {
 	async deleteClipboard(id: number | string) { return request<void>(`/api/user/clipboards/${encodeURIComponent(String(id))}`, { method: "DELETE" }); },
 	async publicClipboard(token: string) { return request<{ type?: string; id?: number; title?: string; content?: string; contentType?: ClipboardContentType; language?: string; byteSize?: number; viewCount?: number; updatedAt?: string }>(`/api/public/resources/${encodeURIComponent(token)}`); },
 	async inspectPublicResource(token: string) {
-		const response = await fetch(`${API_ORIGIN}/api/public/resources/${encodeURIComponent(token)}`, { headers: authHeaders() });
+		// 这条路径要读图片二进制，不能复用 request()（它会把响应当文本吃成 payload）；
+		// 但同样需要超时，否则服务端卡住时调用方的 loading 永远不结束。
+		const controller = new AbortController();
+		const timeout = window.setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
+		let response: Response;
+		try {
+			response = await fetch(`${API_ORIGIN}/api/public/resources/${encodeURIComponent(token)}`, { headers: authHeaders(), signal: controller.signal });
+		} catch (error) {
+			if (isAbortError(error)) throw new Error("请求超时，请稍后重试");
+			throw error;
+		} finally {
+			window.clearTimeout(timeout);
+		}
 		const contentType = response.headers.get("content-type") ?? "";
 		if (contentType.startsWith("image/")) {
-			const blob = response.ok ? await response.blob() : null;
+			if (!response.ok) {
+				// 非 2xx 时不要把 body 当图片吞掉：交给调用方按 status 走错误分支。
+				return { status: response.status, contentType, payload: null as PublicResourcePayload | null, blob: null as Blob | null };
+			}
+			const blob = await response.blob();
 			return { status: response.status, contentType, payload: { locked: false, type: "image" } as PublicResourcePayload, blob };
 		}
 		const text = await response.text();
@@ -872,7 +923,7 @@ function normalizeGithubResolved(payload: unknown): GithubResolved {
 			kind: "file",
 			owner,
 			repo,
-			fileName: pickText(record, ["fileName", "filename", "name"]) || decodeURIComponent(url.split("/").pop() ?? "") || "下载文件",
+			fileName: pickText(record, ["fileName", "filename", "name"]) || safeDecodeSegment(url.split("/").pop()) || "下载文件",
 			url,
 			origin: origin === "archive" || origin === "raw" ? origin : "release",
 		};
