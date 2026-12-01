@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 下载 PlantUML 的 jar，供 /tools/puml 页面在服务端渲染图片。
 // 用法：pnpm --filter @jayson-blog/api puml:install [--force]
+import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -58,10 +59,52 @@ async function download(url, destination) {
 	return received;
 }
 
+// 下载完成后编译只监听 127.0.0.1 的渲染类。编译失败必须非 0 退出。
+// API 进程启动时不编译：没有 JDK 时仍按原来的远程渲染回退。
+function compileLocalPuml() {
+	return new Promise((resolvePromise, reject) => {
+		const child = spawn(
+			"javac",
+			[
+				"--release", "17",
+				"--add-modules", "jdk.httpserver",
+				"-cp", TARGET,
+				"-d", "apps/api/plantuml-local",
+				"apps/api/plantuml-local/LocalPuml.java",
+			],
+			{ cwd: REPOSITORY_ROOT, stdio: "inherit", windowsHide: true },
+		);
+		let settled = false;
+		child.once("error", (error) => {
+			if (settled) return;
+			settled = true;
+			reject(error.code === "ENOENT" ? new Error("未找到 javac，无法编译 LocalPuml") : error);
+		});
+		child.once("exit", (code) => {
+			if (settled) return;
+			settled = true;
+			if (code === 0) resolvePromise();
+			else reject(new Error(`javac 退出码 ${code ?? "null"}`));
+		});
+	});
+}
+
+async function compileOrFail() {
+	try {
+		console.log("↓ 正在编译 LocalPuml");
+		await compileLocalPuml();
+		console.log("✓ 已编译 LocalPuml");
+	} catch (error) {
+		console.error(`✗ 编译 LocalPuml 失败：${error instanceof Error ? error.message : String(error)}`);
+		process.exitCode = 1;
+	}
+}
+
 async function main() {
 	if (!force && (await jarLooksValid(TARGET))) {
 		const info = await stat(TARGET);
 		console.log(`✓ 已存在可用的 PlantUML jar：${TARGET}（${(info.size / 1024 / 1024).toFixed(1)}MB）`);
+		await compileOrFail();
 		return;
 	}
 
@@ -75,6 +118,7 @@ async function main() {
 			if (bytes < MIN_BYTES || !(await jarLooksValid(temporary))) throw new Error(`文件不完整（${bytes} 字节）`);
 			await rename(temporary, TARGET);
 			console.log(`✓ 已安装到 ${TARGET}（${(bytes / 1024 / 1024).toFixed(1)}MB）`);
+			await compileOrFail();
 			return;
 		} catch (error) {
 			lastError = error;

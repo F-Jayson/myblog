@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { deflateRawSync } from "node:zlib";
 import { config } from "./config.js";
+import { localPumlJavaArgs } from "./pumlLocal.js";
 
 /** The tool page posts at most this much source; anything larger is a mistake. */
 export const PUML_MAX_SOURCE_BYTES = 64 * 1024;
@@ -190,13 +191,11 @@ function delay(ms: number) {
 }
 
 /**
- * Keeps one PlantUML picoweb server alive so repeated previews only pay for the
+ * Keeps one local PlantUML process alive so repeated previews only pay for the
  * render (about 15ms) instead of a JVM start (about 1.7s).
  *
- * PlantUML always binds 0.0.0.0 for picoweb, so we keep the exposure small: a random
- * free port, lazy start, and a five minute idle timeout that kills the JVM again.
- * Deployments on untrusted networks should firewall that port or point
- * PUML_SERVER_URL at an isolated PlantUML service instead.
+ * LocalPuml listens on 127.0.0.1 only. The port is chosen with allocatePort(),
+ * the JVM starts lazily, and it exits after five idle minutes.
  */
 class LocalPumlEngine {
 	private child: ChildProcess | null = null;
@@ -307,7 +306,7 @@ class LocalPumlEngine {
 		} catch {
 			// A missing scratch folder only costs us the extra isolation.
 		}
-		const child = spawn(java, [JVM_MAX_HEAP, "-Djava.awt.headless=true", "-jar", jarPath, `-picoweb:${port}`, "-charset", "UTF-8"], {
+		const child = spawn(java, [JVM_MAX_HEAP, ...localPumlJavaArgs(jarPath, port)], {
 			cwd: workDir,
 			stdio: ["ignore", "ignore", "pipe"],
 			windowsHide: true,
@@ -338,9 +337,14 @@ class LocalPumlEngine {
 				throw new PumlError("PlantUML 渲染服务意外退出", 503, "PUML_EXITED", this.stderrTail.slice(-600));
 			}
 			try {
-				const response = await fetch(`http://127.0.0.1:${port}/plantuml/svg/`, { signal: AbortSignal.timeout(1500) });
-				await response.text();
-				return;
+				const response = await fetch(`http://127.0.0.1:${port}/svg`, {
+					method: "POST",
+					headers: { "content-type": "text/plain; charset=utf-8" },
+					body: "@startuml\nAlice -> Bob\n@enduml",
+					signal: AbortSignal.timeout(1500),
+				});
+				const body = await response.text();
+				if (body.includes("<svg")) return;
 			} catch {
 				await delay(250);
 			}
@@ -370,14 +374,22 @@ class LocalPumlEngine {
 		await this.ensureRunning();
 		this.active += 1;
 		try {
-			const url = `http://127.0.0.1:${this.port}/plantuml/svg/${encodePumlSource(source)}`;
-			const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+			const response = await fetch(`http://127.0.0.1:${this.port}/svg`, {
+				method: "POST",
+				headers: { "content-type": "text/plain; charset=utf-8" },
+				body: source,
+				signal: AbortSignal.timeout(timeoutMs),
+			});
 			const body = await response.text();
-			// PlantUML still returns HTTP 200 and an SVG for diagrams with syntax
-			// errors; it reports the failure through these headers instead.
+			// Syntax errors still come back as an SVG. LocalPuml sets
+			// X-PlantUML-Diagram-Error so those images are not cached as success.
+			// The SVG stays in the failure text so Graphviz detection and error
+			// parsing can read the diagram.
 			const diagramError = response.headers.get("x-plantuml-diagram-error");
 			if (response.status !== 200 || diagramError || !body.includes("<svg")) {
-				throw new PumlRenderFailure(diagramError || body, response.status);
+				const detail = body.includes("<svg") ? body : (diagramError || body);
+				const failure = diagramError && !detail.includes(diagramError) ? `${diagramError}\n${detail}` : detail;
+				throw new PumlRenderFailure(failure, response.status);
 			}
 			return body;
 		} finally {
