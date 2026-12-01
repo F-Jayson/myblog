@@ -37,7 +37,7 @@
 openssl rand -hex 32   # 输出 64 个字符，直接当 ACCEL_SECRET / GITHUB_ACCEL_SECRET
 ```
 
-> 密钥只放服务器上的环境变量文件（`chmod 600`），不要写进仓库、不要贴到聊天里。两端不一致时所有下载都是 401，而且从浏览器侧看不出原因——第 7 节有对照表。
+> 密钥只放服务器上的环境变量文件（`chmod 600`），不要写进仓库、不要贴到聊天里。两端不一致时所有下载都是 401，而且从浏览器侧看不出原因——第 7 节有对照表。`ACCEL_SECRET` 为空时节点拒绝 ticket；只有同时设置 `ACCEL_ALLOW_INSECURE_DEBUG=true` 才跳过签名校验（仅限内网调试，不要在公网打开）。`ACCEL_ALLOW_PUBLIC` 默认 `false`。
 
 ## 2. 节点机器：部署加速节点
 
@@ -59,7 +59,8 @@ cd /opt/myblog/packages/github-accel
 # 3) 写节点自己的 .env（compose 会读这个文件，权限设成 600）
 sudo tee .env >/dev/null <<'EOF'
 ACCEL_SECRET=把上面 openssl rand -hex 32 的输出粘这里
-ACCEL_ALLOW_PUBLIC=true
+ACCEL_ALLOW_PUBLIC=false
+ACCEL_TRUST_PROXY=true
 ACCEL_GUEST_BYTES_PER_SECOND=10485760
 ACCEL_MEMBER_BYTES_PER_SECOND=104857600
 EOF
@@ -83,7 +84,7 @@ sudo docker compose ps
 sudo docker compose logs --tail=50
 sudo docker compose exec github-accel node -e \
   "fetch('http://127.0.0.1:8787/api/health').then(r=>r.text()).then(console.log)"
-# {"ok":true,"version":"1.0.0","publicAllowed":true,"guestBytesPerSecond":10485760,"memberBytesPerSecond":104857600}
+# {"ok":true,"version":"1.0.0","publicAllowed":false,"guestBytesPerSecond":10485760,"memberBytesPerSecond":104857600}
 ```
 
 启动日志里还会打印一行档位摘要（游客/登录两档速率与并发），以及"SECRET 为空或过短"的中文告警。看到告警就回去补密钥。
@@ -115,7 +116,8 @@ ACCEL_SECRET=把 openssl rand -hex 32 的输出粘这里
 ACCEL_HOST=127.0.0.1
 ACCEL_PORT=8787
 ACCEL_CACHE_DIR=/var/lib/github-accel/cache
-ACCEL_ALLOW_PUBLIC=true
+ACCEL_ALLOW_PUBLIC=false
+ACCEL_TRUST_PROXY=true
 ACCEL_GUEST_BYTES_PER_SECOND=10485760
 ACCEL_MEMBER_BYTES_PER_SECOND=104857600
 EOF
@@ -172,14 +174,14 @@ proxy_http_version 1.1;
 
 另外两点：
 
-- `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 必须保留。节点用这个头的**最后一段**做每 IP 限流，前面的段客户端可以随便伪造；少了这行，所有请求都算同一个 IP，全站会被一个人限死。
+- `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 必须保留，并且节点要设 `ACCEL_TRUST_PROXY=true`。默认不信任转发头：反代后面的每个客户端都会被算成反代地址（常见是 `127.0.0.1`），共用一个限流桶。打开信任后，节点才用该头的**最后一段**做每 IP 限流，前面的段客户端可以随便伪造。
 - `http2 on;` 需要 Nginx ≥ 1.25.1。旧版把 `listen 443 ssl;` 改成 `listen 443 ssl http2;`，同时删掉 `http2 on;`。
 
 > 如果节点前面还有一层 CDN 在吃带宽，上面最后这条会变成**反效果**：`$proxy_add_x_forwarded_for` 追加的是 CDN 回源 IP，所有用户会被压成同一个限流桶。套 CDN 时按下面 2.3.1 节改。
 
 ### 2.3.1 前面套一层 CDN 时的额外配置
 
-CDN 回源时，真实客户端地址不是 `$remote_addr`（那是 CDN 的回源节点），而是 CDN 写在请求头里的。这时要做三处调整，否则会踩两个坑。
+CDN 回源时，真实客户端地址不是 `$remote_addr`（那是 CDN 的回源节点），而是 CDN 写在请求头里的。下面三处调整只有在 `ACCEL_TRUST_PROXY=true` 时才生效；没打开时，限流地址是套接字对端，也就是反代自己（常见 `127.0.0.1`），所有人共用一个桶。不改的话会踩两个坑。
 
 **坑一：限流桶塌成一个。** 节点按 `X-Forwarded-For` 的最后一段做每 IP 限流，而 `$proxy_add_x_forwarded_for` 会把 `$remote_addr`（CDN 回源 IP）追加到末尾，于是所有用户都被认成同一个 IP：游客的"每 IP 1 个并发"变成**全站共 1 个并发**，每分钟 30 次的额度也变成全站共享。CDN 回源 IP 往往还是轮换的，表现为"有时能用有时 429"。
 
@@ -284,7 +286,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -r 0-99 \
 
 第 ③ 条顺便验证了限速：`speed` 应该贴近 `ACCEL_GUEST_BYTES_PER_SECOND`（默认 10 MiB/s ≈ 10485760 B/s）。如果明显更快，说明变量拼错了或没生效；如果明显更慢，先看是不是 Nginx 还开着 `proxy_buffering`。
 
-> `/download?url=` 是无签名的公开路径，只在 `ACCEL_ALLOW_PUBLIC=true` 时可用。自检完建议按第 9 节决定是否关掉。
+> `/download?url=` 是无签名的公开路径。`ACCEL_ALLOW_PUBLIC` 默认 `false`，这条自检要临时设成 `true` 才走得通；平时保持关闭。
 
 ## 3. 主站机器：只加变量
 
@@ -319,7 +321,7 @@ sudo ./deploy/manage.sh restart        # 或 sudo systemctl restart jayson-blog
 # 主站视角看节点状态：
 curl -s https://blog.example.com/api/tools/github/config
 # {"enabled":true,"configured":true,"online":true,"acceleratorBase":"https://gh.example.com",
-#  "publicAllowed":true,"ticketTtlMinutes":30,
+#  "publicAllowed":false,"ticketTtlMinutes":30,
 #  "rates":{"guest":10485760,"member":104857600}}
 ```
 
@@ -478,7 +480,7 @@ sudo certbot renew --dry-run
 | 速度一直是游客档 | ticket 里没有 `member`：签发时没有登录态 | 看响应头 `x-accel-tier`；确认下载前页面身份行是"登录用户" |
 | 速度完全没变（还是旧速度） | 节点没升级，不认识 `t` | `/api/health` 缺 `guestBytesPerSecond` 即为旧版 |
 | 429 `IP_CONCURRENCY_LIMITED` 变多 | 游客每 IP 只允许 1 个并发会话 | 调 `ACCEL_GUEST_CONCURRENCY_PER_IP`，或让用户登录 |
-| 明明是不同的人，却互相抢并发、一起 429 | 节点把 CDN 回源 IP 当成了客户端地址（只有两三个 IP 在轮换） | 节点机看日志来源 IP，按 2.3.1 节换成 `$accel_client_xff` |
+| 明明是不同的人，却互相抢并发、一起 429 | 没设 `ACCEL_TRUST_PROXY=true` 时，所有客户端都算成反代地址（常见 `127.0.0.1`）；或节点把 CDN 回源 IP 当成了客户端地址 | 节点环境变量设 `ACCEL_TRUST_PROXY=true` 并重启；套 CDN 时再按 2.3.1 节换成 `$accel_client_xff` |
 | 一段时间内所有人一起 401/429，过后自己恢复 | 错误响应被 CDN 边缘缓存了 | 新版节点会给所有错误响应发 `cache-control: no-store`；若仍复现，在 CDN 侧对该路径关缓存 |
 | 走 CDN 只有 0.x MB/s，直连节点却有 3 MB/s 以上 | CDN 边缘带宽被限速或不稳定，与节点档位无关 | 绕开 CDN 直连节点再测一次（2.3.1 节最后一段） |
 | 429 `RATE_LIMITED` 变多 | 节点每 IP 每分钟 30 次请求（含 HEAD 预检） | 调 `ACCEL_RATE_PER_MINUTE` |
@@ -502,14 +504,15 @@ sudo certbot renew --dry-run
 
 - **ticket 会出现在 URL 上**（`/download/<ticket>`、`git clone <节点>/git/<ticket>/…`），所以节点**必须**走 HTTPS；有效期默认 30 分钟；ticket 只在请求开始时校验，已开始的传输不会因为到期被中途掐断（限速下这条很重要）。
 - **只加速公开仓库**，不支持 `git push`（节点直接 405），也不保存任何用户凭据；私有仓库一律不支持。
-- `ACCEL_ALLOW_PUBLIC`：默认 `true`，允许无 ticket 的 `/download?url=` 与无签名的 `/git/owner/repo.git`。**想收紧就设 `false`**，代价是：
+- `ACCEL_ALLOW_PUBLIC`：默认 `false`，不开放无 ticket 的 `/download?url=` 与无签名的 `/git/owner/repo.git`。需要公开路径时再设 `true`。保持关闭时：
   - 用户只能从页面拿带 ticket 的链接下载/克隆（每次 30 分钟有效）；
   - 页面给出的 `git config --global url."…/git/".insteadOf` 全局配置**不再可用**（它指向无签名路径），只能用页面上的 `git clone` 命令。
+- `ACCEL_SECRET` 为空时拒绝 ticket，除非同时设置 `ACCEL_ALLOW_INSECURE_DEBUG=true`（仅限内网调试，公网不要打开）。
 - **单连接限速 ≠ 单用户总量**：档位限的是每条连接。登录用户默认允许 3 个并发，理论上能拿到 3 倍速率；要按人控总量需要在 Nginx 层加 `limit_rate`/`limit_conn` 或换更复杂的会话级限速。
 - **公开路径永远是游客档**：不带 ticket 的 `/download?url=` 与公开 clone 拿不到 `member` 档，无论是否登录。
 - **缓存不共享锁**：一个实例一个缓存目录，别让多个容器挂同一个卷。
 - **节点是一台对外代理**：它只能访问白名单里的 GitHub 域名（每一次重定向都重新校验），但仍然会消耗你的出口带宽与 GitHub 配额。请监控带宽与磁盘，必要时收紧档位速率，而不是指望"没人知道这个域名"。
-- 反向代理链上的 `X-Forwarded-For` 决定限流粒度，前面加了 CDN/WAF 时要确认它是"追加真实地址"而不是"覆盖"。
+- 反向代理必须设 `ACCEL_TRUST_PROXY=true`，否则每个客户端都会被算成反代地址（常见是 `127.0.0.1`），共用一个限流桶。打开之后才读取 `X-Forwarded-For` 的最后一段；前面加了 CDN/WAF 时要确认它是"追加真实地址"而不是"覆盖"。
 
 ## 10. 一页速查
 
@@ -518,6 +521,8 @@ sudo certbot renew --dry-run
 ├─ 端口 8787（只听 127.0.0.1）             ├─ .env 加 4 个变量
 ├─ Nginx 443 终止 TLS                      │   GITHUB_ACCEL_BASE_URL=https://gh.example.com
 ├─ ACCEL_SECRET=<32+ 字符>                  │   GITHUB_ACCEL_SECRET=<同一段>
+├─ ACCEL_TRUST_PROXY=true（反代必须）       │
+├─ ACCEL_ALLOW_PUBLIC 默认 false            │
 ├─ ACCEL_GUEST_BYTES_PER_SECOND=10485760   │   GITHUB_ACCEL_TIMEOUT_MS=8000（可选）
 ├─ ACCEL_MEMBER_BYTES_PER_SECOND=104857600 │   GITHUB_ACCEL_TICKET_TTL_MINUTES=30（可选）
 └─ ACCEL_CACHE_DIR=/data/cache             └─ 重启 API：sudo ./deploy/manage.sh restart
