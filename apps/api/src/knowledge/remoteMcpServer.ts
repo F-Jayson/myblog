@@ -36,6 +36,7 @@ interface RemoteMcpSession {
 	grant: KbAgentGrant;
 	token: string;
 	createdAt: number;
+	response: Response;
 }
 
 const activeSessions = new Map<string, RemoteMcpSession>();
@@ -45,15 +46,23 @@ const activeSessions = new Map<string, RemoteMcpSession>();
 // 这里在每次建连时做一次零定时器裁剪，并给硬上限兜底。
 const MAX_ACTIVE_SESSIONS = 200;
 
+function sessionIsDead(session: RemoteMcpSession, now: number): boolean {
+	const expiresMs = Date.parse(session.grant.expiresAt);
+	if (Number.isFinite(expiresMs) && expiresMs <= now) return true;
+	const socket = session.response.socket;
+	// req 的 close 在异常断网时不一定到达，但套接字被销毁后不能再占名额。
+	return !socket || socket.destroyed || session.response.writableEnded;
+}
+
+function dropMcpSession(id: string, session: RemoteMcpSession): void {
+	if (!activeSessions.delete(id)) return;
+	void session.server.close().catch(() => undefined);
+	void session.transport.close().catch(() => undefined);
+}
+
 function pruneActiveSessions(now = Date.now()): void {
 	for (const [id, session] of activeSessions) {
-		const expiresMs = Date.parse(session.grant.expiresAt);
-		// 授权已过期的会话不可能再通过 POST 复核，留着只占内存
-		if (Number.isFinite(expiresMs) && expiresMs <= now) {
-			activeSessions.delete(id);
-			void session.server.close().catch(() => undefined);
-			void session.transport.close().catch(() => undefined);
-		}
+		if (sessionIsDead(session, now)) dropMcpSession(id, session);
 	}
 }
 
@@ -611,23 +620,20 @@ remoteMcpRouter.get("/sse", async (req: Request, res: Response) => {
 		server = createRemoteKnowledgeMcpServer(grant);
 
 		sessionId = transport.sessionId;
-		activeSessions.set(sessionId, {
+		const session: RemoteMcpSession = {
 			transport,
 			server,
 			grant,
 			token,
 			createdAt: Date.now(),
-		});
+			response: res,
+		};
+		activeSessions.set(sessionId, session);
 
 		const activeSessionId = sessionId;
-		const activeTransport = transport;
-		const activeServer = server;
-		req.on("close", () => {
-			activeSessions.delete(activeSessionId);
-			// [205] 连接断开必须同步释放 server/transport，否则只删 Map 会让底层资源一直挂着
-			void activeServer.close().catch(() => undefined);
-			void activeTransport.close().catch(() => undefined);
-		});
+		const drop = () => dropMcpSession(activeSessionId, session);
+		req.on("close", drop);
+		req.socket?.on("close", drop);
 
 		await server.connect(transport);
 	} catch (error) {

@@ -55,25 +55,35 @@ function formatWait(seconds: number) {
 }
 
 export function renderCaptchaSvg(code: string) {
-	const width = 168;
-	const height = 52;
-	const palette = ["#1d4e89", "#0f6b4c", "#8a3d2f", "#3d348b", "#245c4a"];
+	const width = 180;
+	const height = 64;
+	const palette = ["#1d4e89", "#0f6b4c", "#8a3d2f", "#3d348b", "#245c4a", "#6b3a6a"];
 	const noise: string[] = [];
-	for (let index = 0; index < 5; index += 1) {
+	for (let index = 0; index < 8; index += 1) {
 		const color = palette[randomInt(palette.length)] ?? "#1d4e89";
-		noise.push(`<line x1="${randomInt(width)}" y1="${randomInt(height)}" x2="${randomInt(width)}" y2="${randomInt(height)}" stroke="${color}" stroke-width="1" opacity="0.35"/>`);
+		noise.push(`<path d="M${randomInt(width)} ${randomInt(height)} C ${randomInt(width)} ${randomInt(height)}, ${randomInt(width)} ${randomInt(height)}, ${randomInt(width)} ${randomInt(height)}" fill="none" stroke="${color}" stroke-width="${1 + randomInt(2)}" opacity="0.55"/>`);
 	}
-	for (let index = 0; index < 16; index += 1) {
-		noise.push(`<circle cx="${randomInt(width)}" cy="${randomInt(height)}" r="1" fill="#8aa099" opacity="0.7"/>`);
+	for (let index = 0; index < 28; index += 1) {
+		noise.push(`<circle cx="${randomInt(width)}" cy="${randomInt(height)}" r="${1 + randomInt(2)}" fill="#6d7c86" opacity="0.55"/>`);
+	}
+	// 干扰字符不进入正确答案，只用来打乱 OCR 的连通域。
+	const decoys = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+	for (let index = 0; index < 4; index += 1) {
+		const char = decoys[randomInt(decoys.length)] ?? "X";
+		const x = 8 + randomInt(width - 16);
+		const y = 16 + randomInt(height - 20);
+		noise.push(`<text x="${x}" y="${y}" fill="#9aa7a2" font-size="14" opacity="0.35" transform="rotate(${randomInt(70) - 35} ${x} ${y})">${char}</text>`);
 	}
 	const letters = code.split("").map((char, index) => {
-		const x = 14 + index * 25;
-		const y = 34 + randomInt(9) - 4;
-		const rotate = randomInt(31) - 15;
+		const x = 12 + index * 27 + randomInt(6);
+		const y = 42 + randomInt(14) - 6;
+		const rotate = randomInt(51) - 25;
+		const size = 22 + randomInt(8);
 		const color = palette[randomInt(palette.length)] ?? "#1d4e89";
-		return `<text x="${x}" y="${y}" fill="${color}" font-size="24" font-family="Consolas, ui-monospace, monospace" font-weight="700" transform="rotate(${rotate} ${x} ${y})">${char}</text>`;
+		const skew = randomInt(21) - 10;
+		return `<text x="${x}" y="${y}" fill="${color}" font-size="${size}" font-family="Georgia, 'Times New Roman', serif" font-weight="700" transform="rotate(${rotate} ${x} ${y}) skewX(${skew})">${char}</text>`;
 	}).join("");
-	return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" rx="6" fill="#f4f7f5"/>${noise.join("")}<path d="M2 28 C 40 12, 90 44, 166 24" fill="none" stroke="#9bb0a8" stroke-width="1.4"/>${letters}</svg>`;
+	return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs><filter id="captcha-warp"><feTurbulence type="turbulence" baseFrequency="0.045" numOctaves="2" seed="${randomInt(99)}" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="3.2" xChannelSelector="R" yChannelSelector="G"/></filter></defs><rect width="100%" height="100%" rx="6" fill="#e7eeea"/>${noise.join("")}<g filter="url(#captcha-warp)">${letters}</g></svg>`;
 }
 
 function captchaImage(code: string) {

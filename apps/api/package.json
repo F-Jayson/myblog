@@ -11,10 +11,12 @@
     "db:migrate": "tsx src/cli.ts migrate",
     "db:seed": "tsx src/cli.ts seed",
     "puml:install": "node scripts/fetch-puml.mjs",
-    "test:knowledge": "node --test --import tsx \"test/knowledge-p*.test.ts\"",
+    "test:knowledge": "node --test --import tsx \"test/knowledge-p1.test.ts\"",
+    "test:knowledge:e2e": "node --test --import tsx \"test/knowledge-p1-integration.test.ts\" \"test/knowledge-p2.test.ts\" \"test/knowledge-p3.test.ts\" \"test/knowledge-p4.test.ts\" \"test/knowledge-p5-e2e.test.ts\" \"test/knowledge-p6-remote-mcp.test.ts\"",
     "test:webdav": "node --test --import tsx \"test/webdav-*.test.ts\"",
     "test:puml": "node --test --import tsx \"test/puml.test.ts\"",
-    "test:github": "node --test --import tsx \"test/github-accel.test.ts\""
+    "test:github": "node --test --import tsx \"test/github-accel.test.ts\"",
+    "test": "node --test --import tsx \"test/admin-roles.test.ts\" \"test/captcha.test.ts\" \"test/email-code.test.ts\" \"test/github-accel.test.ts\" \"test/grant-scope.test.ts\" \"test/image-signature.test.ts\" \"test/knowledge-p1.test.ts\" \"test/login-throttle.test.ts\" \"test/oauth-scope-filter.test.ts\" \"test/password-hash.test.ts\" \"test/puml-bind.test.ts\" \"test/puml.test.ts\" \"test/registration-policy.test.ts\" \"test/storage-location.test.ts\" \"test/tree-visibility.test.ts\" \"test/webdav-path.test.ts\" \"test/webdav-response.test.ts\""
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1159.0",

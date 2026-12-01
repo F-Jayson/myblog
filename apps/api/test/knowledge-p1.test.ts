@@ -454,7 +454,7 @@ describe("P1: 知识库核心契约与安全单元测试", () => {
 			const err = new UserDeletionBlockedError();
 			assert.equal(err.statusCode, 409);
 			assert.equal(err.code, "USER_OWNS_KNOWLEDGE_DATA");
-			assert.match(err.message, /USER_OWNS_KNOWLEDGE_DATA/);
+			assert.match(err.message, /知识库/);
 		});
 	});
 });

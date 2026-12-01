@@ -1,3 +1,5 @@
+import { KB_DEFAULTS } from "./constants.js";
+
 export class KbError extends Error {
 	constructor(
 		public statusCode: number,
@@ -10,7 +12,7 @@ export class KbError extends Error {
 }
 
 export class UserDeletionBlockedError extends KbError {
-	constructor(message = "USER_OWNS_KNOWLEDGE_DATA: 账号名下仍有个人知识库数据，请先注销或清理知识库") {
+	constructor(message = "账号名下仍有个人知识库数据，请先注销或清理知识库") {
 		super(409, "USER_OWNS_KNOWLEDGE_DATA", message);
 		this.name = "UserDeletionBlockedError";
 	}
@@ -45,7 +47,7 @@ export class KbVersionConflictError extends KbError {
 }
 
 export class KbQuotaExceededError extends KbError {
-	constructor(message = "知识库存储空间已达上限 (100 MiB)") {
+	constructor(message = `知识库存储空间已达上限 (${KB_DEFAULTS.MAX_STORAGE_BYTES_PER_OWNER / (1024 * 1024)} MiB)`) {
 		super(409, "QUOTA_EXCEEDED", message);
 		this.name = "KbQuotaExceededError";
 	}

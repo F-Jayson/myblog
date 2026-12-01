@@ -15,6 +15,7 @@ import { buildRangeHeaders, DiskCache, ifRangeMatches, parseRangeHeader, type Ca
 import { checkAllowedUrl, fetchReleases, fileNameFromUrl, GithubApiError } from "./github.js";
 import { buildDownloadHeaders, buildGitHeaders, filterHeaders, openUpstream, ProxyError, type UpstreamFetcher } from "./proxy.js";
 import { AccessGuard } from "./ratelimit.js";
+import { SharedBandwidthGate } from "./bandwidth.js";
 import { createThrottleStream, pipeToClient } from "./throttle.js";
 import { verifyTicket, type TicketTier } from "./ticket.js";
 
@@ -38,7 +39,22 @@ function resolveTierRate(cfg: AccelConfig, tier: TicketTier): TierRate {
 
 /** 档位与速率写进响应头：现场 curl -I 就能确认这条连接被算进哪一档、限到多少。 */
 function tierHeaders(rate: TierRate): Record<string, string> {
-	return { "x-accel-tier": rate.tier, "x-accel-rate": String(rate.bytesPerSecond) };
+	return {
+		"x-accel-tier": rate.tier,
+		"x-accel-rate": String(rate.bytesPerSecond),
+		// 反代若开了缓冲，会把已限速的上游整段读进磁盘再全速发给客户端。
+		"x-accel-buffering": "no",
+	};
+}
+
+/** 游客的多条连接共用一个 IP 桶；登录用户仍按单连接限速。 */
+function paceFor(ctx: AppContext, req: IncomingMessage, rate: TierRate) {
+	if (rate.tier !== "guest" || !(rate.bytesPerSecond > 0)) return { bytesPerSecond: rate.bytesPerSecond };
+	const ip = clientIp(req, ctx.cfg.trustProxy);
+	return {
+		bytesPerSecond: rate.bytesPerSecond,
+		reserveShared: (bytes: number, now: number) => ctx.guestBandwidth.reserve(ip, bytes, now),
+	};
 }
 
 export interface AppDependencies {
@@ -53,6 +69,7 @@ interface AppContext {
 	readonly cfg: AccelConfig;
 	readonly cache: DiskCache;
 	readonly guard: AccessGuard;
+	readonly guestBandwidth: SharedBandwidthGate;
 	readonly now: () => number;
 	readonly fetcher: UpstreamFetcher | undefined;
 }
@@ -151,11 +168,26 @@ export function contentDisposition(fileName: string): string {
 	return 'attachment; filename="' + fallback + '"; filename*=UTF-8\'\'' + encoded;
 }
 
+/**
+ * ticket 等价于短期口令，5xx 又把地址原样写进 stderr / 日志系统就等于泄露。
+ * 这里只保留能定位到是哪条链接的前缀，其余打码；非 ticket 地址原样返回。
+ */
+function redactTicketFromUrl(rawUrl: string): string {
+	const sep = rawUrl.search(/[?#]/u);
+	const path = sep === -1 ? rawUrl : rawUrl.slice(0, sep);
+	const suffix = sep === -1 ? "" : rawUrl.slice(sep);
+	const match = /^\/(?:download|git)\/([^/]+)(.*)$/u.exec(path);
+	const candidate = match?.[1] ?? "";
+	if (!match || !TICKET_SHAPE.test(candidate)) return rawUrl;
+	const head = candidate.length > 8 ? candidate.slice(0, 8) : candidate.slice(0, 1);
+	return "/" + path.split("/")[1] + "/" + head + "***" + (match[2] ?? "") + suffix;
+}
+
 /** 记录一次请求的错误日志：不要把 ticket 打在日志里，它等价于短期口令。 */
 function logFailure(req: IncomingMessage, status: number, code: string, error: unknown): void {
 	if (status < 500) return;
 	const detail = error instanceof Error ? error.message : String(error);
-	console.error("[github-accel] " + (req.method ?? "GET") + " " + (req.url ?? "/") + " -> " + status + " " + code + "：" + detail);
+	console.error("[github-accel] " + (req.method ?? "GET") + " " + redactTicketFromUrl(req.url ?? "/") + " -> " + status + " " + code + "：" + detail);
 }
 
 interface Lease {
@@ -307,7 +339,8 @@ function serveFromCache(ctx: AppContext, req: IncomingMessage, res: ServerRespon
 			return;
 		}
 		// 命中缓存也要限速：缓存只解决回源，出节点的带宽照样要按档位卡住。
-		pipeToClient(ctx.cache.openReadStream(entry, range), res, rate.bytesPerSecond);
+		const pace = paceFor(ctx, req, rate);
+		pipeToClient(ctx.cache.openReadStream(entry, range), res, pace.bytesPerSecond, ctx.now, pace.reserveShared);
 		return;
 	}
 
@@ -316,7 +349,8 @@ function serveFromCache(ctx: AppContext, req: IncomingMessage, res: ServerRespon
 		res.end();
 		return;
 	}
-	pipeToClient(ctx.cache.openReadStream(entry), res, rate.bytesPerSecond);
+	const pace = paceFor(ctx, req, rate);
+	pipeToClient(ctx.cache.openReadStream(entry), res, pace.bytesPerSecond, ctx.now, pace.reserveShared);
 }
 
 async function serveFromUpstream(ctx: AppContext, req: IncomingMessage, res: ServerResponse, target: string, head: boolean, rate: TierRate): Promise<void> {
@@ -371,7 +405,7 @@ async function serveFromUpstream(ctx: AppContext, req: IncomingMessage, res: Ser
 		};
 		const writer = ctx.cache.createWriter(target, meta, ctx.now());
 		res.writeHead(status, responseHeaders);
-		streamWithCache(ctx, upstream, res, writer, contentLength, rate);
+		streamWithCache(ctx, req, upstream, res, writer, contentLength, rate);
 		return;
 	}
 
@@ -382,14 +416,15 @@ async function serveFromUpstream(ctx: AppContext, req: IncomingMessage, res: Ser
 		return;
 	}
 	// 不可缓存的分支（Range / 长度未知 / 压缩响应）同样要限速，否则改一个请求头就绕过了档位。
-	pipeToClient(upstream, res, rate.bytesPerSecond);
+	const pace = paceFor(ctx, req, rate);
+	pipeToClient(upstream, res, pace.bytesPerSecond, ctx.now, pace.reserveShared);
 }
 
 /**
  * 一边把字节写给客户端，一边把同一份字节写进缓存。
  * 用 Transform 而不是手动 pipe：pipeline 会在客户端中断时同时拆掉上游与文件句柄。
  */
-function streamWithCache(ctx: AppContext, upstream: IncomingMessage, res: ServerResponse, writer: ReturnType<DiskCache["createWriter"]>, expectedSize: number, rate: TierRate): void {
+function streamWithCache(ctx: AppContext, req: IncomingMessage, upstream: IncomingMessage, res: ServerResponse, writer: ReturnType<DiskCache["createWriter"]>, expectedSize: number, rate: TierRate): void {
 	const tee = new Transform({
 		transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback) {
 			writer.write(chunk).then(
@@ -415,9 +450,10 @@ function streamWithCache(ctx: AppContext, upstream: IncomingMessage, res: Server
 		);
 	};
 
-	if (rate.bytesPerSecond > 0) {
+	const pace = paceFor(ctx, req, rate);
+	if (pace.bytesPerSecond > 0) {
 		// 节流挂在 tee 之后：缓存文件仍按上游速度落盘，被卡住的只有发往客户端的那一份。
-		pipeline(upstream, tee, createThrottleStream({ bytesPerSecond: rate.bytesPerSecond }), res, onDone);
+		pipeline(upstream, tee, createThrottleStream({ bytesPerSecond: pace.bytesPerSecond, now: ctx.now, reserveShared: pace.reserveShared }), res, onDone);
 		return;
 	}
 	pipeline(upstream, tee, res, onDone);
@@ -479,6 +515,17 @@ async function handleGit(req: IncomingMessage, res: ServerResponse, url: URL, ct
 		return;
 	}
 	const repo = repoSegment.replace(/\.git$/iu, "");
+	// ticket 里的 u 由主站按 "/<owner>/<repo>.git" 签发，而客户端可能不带 .git 访问：
+	// 两边都先归一化再比较，否则同一个仓库换个写法就被判 401。
+	if (signedU !== null) {
+		const normalizeRepoPath = (value: string) => value.replace(/\.git$/iu, "");
+		const expected = normalizeRepoPath("/" + owner + "/" + repoSegment);
+		const actual = normalizeRepoPath(signedU);
+		if (actual !== expected) {
+			respondError(res, 401, "TICKET_INVALID", "ticket 与请求的仓库不一致");
+			return;
+		}
+	}
 	const tail = segments.slice(index + 2);
 	const upstreamUrl = gitUpstreamUrl(owner, repo, tail);
 	if (upstreamUrl === null) {
@@ -486,10 +533,6 @@ async function handleGit(req: IncomingMessage, res: ServerResponse, url: URL, ct
 		return;
 	}
 
-	if (signedU !== null && signedU !== "/" + owner + "/" + repoSegment) {
-		respondError(res, 401, "TICKET_INVALID", "ticket 与请求的仓库不匹配");
-		return;
-	}
 	if (signedU === null && !ctx.cfg.allowPublic) {
 		respondError(res, 403, "PUBLIC_DISABLED", "本节点未开放公开克隆，请使用主站签发的克隆地址");
 		return;
@@ -527,7 +570,8 @@ async function handleGit(req: IncomingMessage, res: ServerResponse, url: URL, ct
 	for (const [name, value] of Object.entries(tierHeaders(rate))) responseHeaders[name] = value;
 	res.writeHead(upstream.statusCode ?? 502, responseHeaders);
 	// git clone/fetch 的 pack 流同样按档位卡住，否则换条协议就能跑满带宽。
-	pipeToClient(upstream, res, rate.bytesPerSecond);
+	const pace = paceFor(ctx, req, rate);
+	pipeToClient(upstream, res, pace.bytesPerSecond, ctx.now, pace.reserveShared);
 }
 
 // ---------------------------------------------------------------------------
@@ -536,7 +580,15 @@ async function handleGit(req: IncomingMessage, res: ServerResponse, url: URL, ct
 
 async function handleRequest(req: IncomingMessage, res: ServerResponse, ctx: AppContext): Promise<void> {
 	const method = (req.method ?? "GET").toUpperCase();
-	const url = new URL(req.url ?? "/", "http://accel.invalid");
+	let url: URL;
+	try {
+		url = new URL(req.url ?? "/", "http://accel.invalid");
+	} catch {
+		// 畸形百分号编码等会让 URL 构造抛错：这是客户端问题，直接 400，
+		// 不能让它冒到统一错误处理里变成 500 并刷一条假告警。
+		respondError(res, 400, "PATH_INVALID", "请求路径不合法");
+		return;
+	}
 	const path = url.pathname;
 
 	if (method === "OPTIONS") {
@@ -614,36 +666,27 @@ export function createApp(cfg: AccelConfig = config, deps: AppDependencies = {})
 		cfg,
 		cache,
 		guard,
+		guestBandwidth: new SharedBandwidthGate(cfg.guestBytesPerSecond),
 		now: deps.now ?? Date.now,
 		fetcher: deps.fetcher,
 	};
 
 	const server = createHttpServer((req, res) => {
 		handleRequest(req, res, ctx).catch((error: unknown) => {
-			if (error instanceof ProxyError) {
-				logFailure(req, error.statusCode, error.code, error);
-				if (!res.headersSent) {
-					respondError(res, error.statusCode, error.code, error.message, { retryAfterSeconds: error.retryAfterSeconds });
-				} else {
-					res.destroy();
-				}
-				return;
-			}
-			if (error instanceof GithubApiError) {
-				logFailure(req, error.statusCode, error.code, error);
-				if (!res.headersSent) {
-					respondError(res, error.statusCode, error.code, error.message, { retryAfterSeconds: error.retryAfterSeconds });
-				} else {
-					res.destroy();
-				}
-				return;
-			}
-			logFailure(req, 500, "INTERNAL_ERROR", error);
-			if (!res.headersSent) {
-				respondError(res, 500, "INTERNAL_ERROR", "节点内部错误，请稍后再试");
-			} else {
+			// ProxyError 与 GithubApiError 形状相同（statusCode/code/message/retryAfterSeconds），
+			// 统一按「可对外报错」处理，只有未知错误才降级成 500。
+			const known = error instanceof ProxyError || error instanceof GithubApiError ? error : null;
+			const status = known?.statusCode ?? 500;
+			const code = known?.code ?? "INTERNAL_ERROR";
+			const message = known?.message ?? "节点内部错误，请稍后再试";
+			logFailure(req, status, code, error);
+			if (res.headersSent) {
 				res.destroy();
+				return;
 			}
+			respondError(res, status, code, message, known?.retryAfterSeconds !== undefined
+				? { retryAfterSeconds: known.retryAfterSeconds }
+				: {});
 		});
 	});
 
@@ -651,6 +694,9 @@ export function createApp(cfg: AccelConfig = config, deps: AppDependencies = {})
 	// 而不是让 Node 的默认空闲超时在传输中间把连接掐掉。
 	server.timeout = 0;
 	server.requestTimeout = 0;
+	// 上面关掉的是「传输中无进度」的判定；请求头必须另设上限，否则慢速滴入
+	// header 的连接会一直占着并发槽位（slowloris）。
+	server.headersTimeout = 60_000;
 	server.keepAliveTimeout = 65_000;
 	return server;
 }

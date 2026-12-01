@@ -593,6 +593,16 @@ test("解析接口每 IP 每分钟 30 次", () => {
 	assert.equal(checkGithubAccelRate("resolve", "10.0.0.1", now + 60_000).allowed, true);
 });
 
+test("未登录签发每 IP 每分钟 12 次", () => {
+	resetGithubAccelRateLimits();
+	const now = 1_700_000_000_000;
+	for (let index = 0; index < 12; index += 1) {
+		assert.equal(checkGithubAccelRate("issue-guest", "10.1.0.1", now).allowed, true);
+	}
+	assert.equal(checkGithubAccelRate("issue-guest", "10.1.0.1", now).allowed, false);
+	assert.equal(checkGithubAccelRate("issue", "10.1.0.1", now).allowed, true);
+});
+
 test("签发接口每 IP 每分钟 60 次", () => {
 	resetGithubAccelRateLimits();
 	const now = 1_700_000_000_000;

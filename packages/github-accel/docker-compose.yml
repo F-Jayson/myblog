@@ -8,13 +8,16 @@ services:
     container_name: github-accel
     restart: unless-stopped
     env_file:
-      # required: false 让没有 .env 时也能起（此时签名校验会被拒绝，只适合本地试探）。
+      # required: false 让没有 .env 时也能起。此时 ACCEL_SECRET 为空，ticket 会被拒绝。
+      # 只有同时设置 ACCEL_ALLOW_INSECURE_DEBUG=true 才跳过签名，公网部署必须提供 .env。
       - path: .env
         required: false
     environment:
       ACCEL_HOST: "0.0.0.0"
       ACCEL_PORT: "8787"
       ACCEL_CACHE_DIR: /data/cache
+      # 代码默认就是 false。这里再写一次，避免编排层把公开下载打开。
+      ACCEL_ALLOW_PUBLIC: "false"
     ports:
       # 前面的 127.0.0.1 是安全边界：节点端口不直接暴露到公网。
       - "127.0.0.1:8787:8787"
@@ -25,7 +28,7 @@ services:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:8787/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        - "fetch('http://127.0.0.1:' + (process.env.ACCEL_PORT || '8787') + '/api/health', { signal: AbortSignal.timeout(4000) }).then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 30s
       timeout: 5s
       start_period: 10s

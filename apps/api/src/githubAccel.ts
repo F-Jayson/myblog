@@ -781,10 +781,11 @@ export async function fetchAcceleratorReleases(owner: string, repo: string, now 
 // 每 IP 限流：解析 30 次/分钟、签发 60 次/分钟（照 puml.ts 的 checkRate 写法）
 // ---------------------------------------------------------------------------
 
-export type GithubAccelRateKind = "resolve" | "issue";
+export type GithubAccelRateKind = "resolve" | "issue" | "issue-guest";
 
 const RATE_WINDOW_MS = 60_000;
-const RATE_LIMITS: Record<GithubAccelRateKind, number> = { resolve: 30, issue: 60 };
+// 游客签发更紧：未登录时一条链接就能换出下载，60 次/分钟等于几乎不限。
+const RATE_LIMITS: Record<GithubAccelRateKind, number> = { resolve: 30, issue: 60, "issue-guest": 12 };
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 export interface RateDecision {

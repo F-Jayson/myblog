@@ -354,25 +354,27 @@ function numberText(value: number) {
 	return Number.isFinite(value) && value >= 0 ? new Intl.NumberFormat("zh-CN").format(Math.floor(value)) : "0";
 }
 
+type PointerLike = { pointerType: string };
+
 type ButtonProps = {
 	children: ReactNode;
 	title: string;
 	onClick?: () => void;
 	active?: boolean;
 	className?: string;
-	onMouseEnter?: () => void;
-	onMouseLeave?: () => void;
+	onPointerEnter?: (event: PointerLike) => void;
+	onPointerLeave?: (event: PointerLike) => void;
 };
 
-function IconButton({ children, title, onClick, active, className = "", onMouseEnter, onMouseLeave }: ButtonProps) {
+function IconButton({ children, title, onClick, active, className = "", onPointerEnter, onPointerLeave }: ButtonProps) {
 	return (
 		<button
 			type="button"
 			title={title}
 			aria-label={title}
 			onClick={onClick}
-			onMouseEnter={onMouseEnter}
-			onMouseLeave={onMouseLeave}
+			onPointerEnter={onPointerEnter}
+			onPointerLeave={onPointerLeave}
 			className={`icon-button ${active ? "is-active" : ""} ${className}`}
 		>
 			{children}
@@ -420,8 +422,8 @@ type DisplaySettingsProps = {
 	setOverlayBlur: (value: number) => void;
 	overlayCardOpacity: number;
 	setOverlayCardOpacity: (value: number) => void;
-	onMouseEnter?: () => void;
-	onMouseLeave?: () => void;
+	onPointerEnter?: (event: PointerLike) => void;
+	onPointerLeave?: (event: PointerLike) => void;
 };
 
 function SettingToggle({ icon: Icon, label, checked, onChange }: { icon: typeof Info; label: string; checked: boolean; onChange: (value: boolean) => void }) {
@@ -436,7 +438,7 @@ function SettingsSection({ title, onReset, children }: { title: string; onReset?
 
 function DisplaySettingsPanel(props: DisplaySettingsProps) {
 	const [tab, setTab] = useState<"appearance" | "wallpaper" | "effects">("appearance");
-	return <div className="floating-panel settings-panel settings-panel-rich" onMouseEnter={props.onMouseEnter} onMouseLeave={props.onMouseLeave}>
+	return <div className="floating-panel settings-panel settings-panel-rich" onPointerEnter={props.onPointerEnter} onPointerLeave={props.onPointerLeave}>
 		<div className="settings-tabs"><button type="button" className={tab === "appearance" ? "selected" : ""} onClick={() => setTab("appearance")}><Palette size={17} />外观</button><button type="button" className={tab === "wallpaper" ? "selected" : ""} onClick={() => setTab("wallpaper")}><Image size={17} />壁纸</button><button type="button" className={tab === "effects" ? "selected" : ""} onClick={() => setTab("effects")}><Flower2 size={17} />特效</button></div>
 		{tab === "appearance" ? <>
 			<SettingsSection title="主题色相" onReset={() => props.setHue(240)}><div className="hue-heading"><span>{props.hue}</span></div><input className="hue-slider" aria-label="主题色相" type="range" min="0" max="360" step="5" value={props.hue} onChange={(event) => props.setHue(Number(event.target.value))} /></SettingsSection>
@@ -465,6 +467,7 @@ function Header({ dark, setDark, wallpaper, setWallpaper, settings }: { dark: bo
 	const [mobileOpen, setMobileOpen] = useState(false);
 	const [searchOpen, setSearchOpen] = useState(false);
 	const [settingsOpen, setSettingsOpen] = useState(false);
+	const [moreOpen, setMoreOpen] = useState(false);
 	const settingsHoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const [musicOpen, setMusicOpen] = useState(false);
 	const [query, setQuery] = useState("");
@@ -473,7 +476,10 @@ function Header({ dark, setDark, wallpaper, setWallpaper, settings }: { dark: bo
 	const { features } = useAuth();
 	const navigate = useNavigate();
 
-	const handleSettingsMouseEnter = () => {
+	const handleSettingsPointerEnter = (event: PointerLike) => {
+		// 触摸会在按下时触发 pointerenter、松开时触发 pointerleave。
+		// 若按鼠标悬停来开关，松手就会把刚打开的菜单关掉。
+		if (event.pointerType !== "mouse") return;
 		if (settingsHoverTimeoutRef.current) {
 			clearTimeout(settingsHoverTimeoutRef.current);
 			settingsHoverTimeoutRef.current = null;
@@ -483,7 +489,8 @@ function Header({ dark, setDark, wallpaper, setWallpaper, settings }: { dark: bo
 		setMusicOpen(false);
 	};
 
-	const handleSettingsMouseLeave = () => {
+	const handleSettingsPointerLeave = (event: PointerLike) => {
+		if (event.pointerType !== "mouse") return;
 		if (settingsHoverTimeoutRef.current) {
 			clearTimeout(settingsHoverTimeoutRef.current);
 		}
@@ -521,9 +528,9 @@ function Header({ dark, setDark, wallpaper, setWallpaper, settings }: { dark: bo
 					<NavLink to="/tags"><Tag size={17} />标签</NavLink>
 					<NavLink to="/archive"><Archive size={17} />归档</NavLink>
 					<NavLink to="/categories"><Folder size={17} />分类</NavLink>
-					<div className="nav-dropdown">
-						<button type="button"><MoreHorizontal size={17} />更多 <ChevronDown size={15} /></button>
-						<div className="dropdown-menu">
+					<div className={`nav-dropdown${moreOpen ? " is-open" : ""}`}>
+						<button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)}><MoreHorizontal size={17} />更多 <ChevronDown size={15} /></button>
+						<div className="dropdown-menu" onClick={() => setMoreOpen(false)}>
 							<Link to="/about"><Heart size={16} />关于</Link>
 							<Link to="/transfer"><ExternalLink size={16} />传送</Link>
 							<Link to="/issues"><Wrench size={16} />问题总结</Link>
@@ -552,8 +559,8 @@ function Header({ dark, setDark, wallpaper, setWallpaper, settings }: { dark: bo
 							setSearchOpen(false);
 							setMusicOpen(false);
 						}}
-						onMouseEnter={handleSettingsMouseEnter}
-						onMouseLeave={handleSettingsMouseLeave}
+						onPointerEnter={handleSettingsPointerEnter}
+						onPointerLeave={handleSettingsPointerLeave}
 						active={settingsOpen}
 					>
 						<Palette size={19} />
@@ -570,8 +577,8 @@ function Header({ dark, setDark, wallpaper, setWallpaper, settings }: { dark: bo
 				{settingsOpen ? (
 					<DisplaySettingsPanel
 						{...settings}
-						onMouseEnter={handleSettingsMouseEnter}
-						onMouseLeave={handleSettingsMouseLeave}
+						onPointerEnter={handleSettingsPointerEnter}
+						onPointerLeave={handleSettingsPointerLeave}
 					/>
 				) : null}
 				{musicOpen ? <div className="floating-panel music-panel"><WidgetTitle icon={Music2}>背景音乐</WidgetTitle><ConfiguredMusicPlayer /></div> : null}
@@ -865,6 +872,67 @@ function SakuraEffect() {
 	return <div className="sakura-layer" aria-hidden="true">{Array.from({ length: 18 }, (_, index) => <img key={index} src="/sakura.png" alt="" style={{ left: `${(index * 17 + 3) % 100}%`, width: `${1 + (index % 4) * .28}rem`, opacity: .34 + (index % 5) * .1, animationDuration: `${8 + (index % 6) * 1.2}s`, animationDelay: `${(index % 7) * -1.1}s` }} />)}</div>;
 }
 
+type PublicAnnouncement = {
+	id: number;
+	content: string;
+	publishedAt: string;
+	isPinned: boolean;
+	sortOrder: number;
+};
+
+function announcementTime(value: string) {
+	const parsed = Date.parse(value.includes("T") ? value : value.replace(" ", "T"));
+	return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function visibleAnnouncements(announcement: SiteData["announcement"]): PublicAnnouncement[] {
+	const items = (announcement?.displayItems ?? [])
+		.filter((item) => item.isVisible !== false && item.content.trim())
+		.map((item) => ({
+			id: item.id,
+			content: item.content.trim(),
+			publishedAt: item.publishedAt,
+			isPinned: Boolean(item.isPinned),
+			sortOrder: Number.isInteger(item.sortOrder) ? item.sortOrder : 0,
+		}))
+		.sort((left, right) => Number(right.isPinned) - Number(left.isPinned) || left.sortOrder - right.sortOrder || announcementTime(right.publishedAt) - announcementTime(left.publishedAt) || right.id - left.id);
+	if (items.length) return items;
+	const content = announcement?.content?.trim() ?? "";
+	// 已经关联到历史记录但被关掉「公告栏」时，不再回退显示，否则开关关不掉。
+	if (!content || announcement?.historyId) return [];
+	return [{ id: 0, content, publishedAt: announcement?.updatedAt ?? "", isPinned: false, sortOrder: 0 }];
+}
+
+function AnnouncementWidget() {
+	const site = useSite();
+	const [expanded, setExpanded] = useState(false);
+	const items = visibleAnnouncements(site.announcement);
+	if (!items.length) return null;
+	const [current, ...history] = items;
+	return (
+		<section className="card widget announcement">
+			<WidgetTitle icon={Info}>公告</WidgetTitle>
+			<p>{current.content}</p>
+			{expanded && history.length ? (
+				<div className="announcement-history">
+					{history.map((item) => (
+						<article key={item.id}>
+							<time dateTime={item.publishedAt}>{dateText(item.publishedAt)}</time>
+							<p>{item.content}</p>
+						</article>
+					))}
+				</div>
+			) : null}
+			{history.length ? (
+				<button type="button" className="widget-more" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
+					{expanded ? "收起" : "了解更多"}
+					{expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+				</button>
+			) : null}
+		</section>
+	);
+}
+
 function LeftSidebar() {
 	const site = useSite();
 	const author = site.author;
@@ -872,11 +940,9 @@ function LeftSidebar() {
 	const { features } = useAuth();
 	const avatar = resolveMediaUrl(author?.avatar);
 	const navigationUrl = (value: string | null | undefined) => isSafeNavigationUrl(value) ? value!.trim() : "#";
-	const displayAnnouncements = (site.announcement?.displayItems ?? []).filter((item) => item.isVisible).sort((left, right) => Number(right.isPinned) - Number(left.isPinned) || left.sortOrder - right.sortOrder || new Date(right.publishedAt).getTime() - new Date(left.publishedAt).getTime() || right.id - left.id);
-	const announcement = (displayAnnouncements[0]?.content ?? site.announcement?.content ?? "").trim();
 	return <aside id="left-sidebar" className="sidebar left-sidebar">
 		{author ? <section className="card profile-card profile-card-large"><Link className="profile-avatar-link" to="/author" title={`查看 ${author.name} 的主页`}>{avatar ? <img className="avatar" src={avatar} alt={`${author.name} 的头像`} width="256" height="256" loading="eager" decoding="async" /> : null}</Link><div className="profile-name-row"><h2>{author.name}</h2><span className="profile-status" title="正在记录生活" aria-label="正在记录生活" /></div>{author.bio ? <p>{author.bio}</p> : null}<div className="profile-rule" aria-hidden="true" /><div className="profile-links">{author.qqUrl ? <a href={navigationUrl(author.qqUrl)} title="QQ"><MessageCircle size={18} /></a> : null}{author.githubUrl ? <a href={navigationUrl(author.githubUrl)} title="GitHub"><Github size={18} /></a> : null}{author.email ? <a href={`mailto:${author.email}`} title="Email"><Mail size={18} /></a> : null}{author.rssUrl ? <a href={navigationUrl(author.rssUrl)} title="RSS"><Rss size={18} /></a> : null}{(author.links ?? []).filter((link) => link.label.trim() && isSafeNavigationUrl(link.url)).map((link) => <a key={link.label + link.url} href={navigationUrl(link.url)} title={link.label} target={/^https?:\/\//u.test(link.url) ? "_blank" : undefined} rel={/^https?:\/\//u.test(link.url) ? "noreferrer" : undefined}><ExternalLink size={18} /></a>)}</div></section> : null}
-		{announcement ? <section className="card widget announcement"><WidgetTitle icon={Info}>公告</WidgetTitle><p>{announcement}</p><Link className="widget-more" to="/about">了解更多 <ChevronRight size={14} /></Link></section> : null}
+		<AnnouncementWidget />
 		<div className="sidebar-sticky-section">
 			{music ? <section className="card widget music-widget"><WidgetTitle icon={Music2}>音乐</WidgetTitle><ConfiguredMusicPlayer compact /></section> : null}
 			{site.categories.length ? <section className="card widget"><WidgetTitle icon={Folder}>分类</WidgetTitle><div className="category-list">{site.categories.map((category) => <Link key={category.slug} to={`/archive?category=${category.slug}`}><span>{category.name}</span><small>{category.postCount}</small></Link>)}</div></section> : null}

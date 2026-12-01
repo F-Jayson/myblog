@@ -207,6 +207,7 @@ function AuthDialog({ open, mode, onModeChange, onClose }: { open: boolean; mode
 			else await register({ username: username.trim(), nickname: nickname.trim(), password, email: email.trim() || undefined, emailCode: emailCode.trim() || undefined, avatar: avatar || undefined, captchaId, captchaCode: captchaCode.trim() });
 		} catch (reason) {
 			setError(reason instanceof Error ? reason.message : "操作失败，请稍后重试");
+			if (mode === "register" && !settings.emailRegistrationEnabled) refreshCaptcha();
 		} finally { setAvatarUploading(false); setBusy(false); }
 	};
 	const chooseFile = (file: File | undefined) => {

@@ -77,7 +77,10 @@ img { display: block; max-width: 100%; }
 .desktop-navigation > a:hover, .desktop-navigation > a.active, .nav-dropdown:hover > button, .nav-dropdown:focus-within > button { background: var(--btn-bg); color: var(--primary); }
 .nav-dropdown { position: relative; display: flex; align-items: center; }
 .dropdown-menu { position: absolute; top: calc(100% + .55rem); left: 0; display: grid; gap: .18rem; min-width: 9.5rem; padding: .45rem; border: 1px solid var(--line); border-radius: .85rem; background: color-mix(in srgb, var(--card-bg) 85%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: var(--shadow); opacity: 0; pointer-events: none; transform: translateY(-.45rem); transition: opacity .16s, transform .16s; }
-.nav-dropdown:hover .dropdown-menu, .nav-dropdown:focus-within .dropdown-menu { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.nav-dropdown.is-open .dropdown-menu { opacity: 1; pointer-events: auto; transform: translateY(0); }
+@media (hover: hover) and (pointer: fine) {
+	.nav-dropdown:hover .dropdown-menu { opacity: 1; pointer-events: auto; transform: translateY(0); }
+}
 .dropdown-menu a { display: flex; align-items: center; gap: .55rem; padding: .55rem .65rem; border-radius: .55rem; color: var(--muted-text); font-size: .88rem; font-weight: 600; }
 .dropdown-menu a:hover { color: var(--primary); background: var(--btn-bg); }
 .nav-search { display: flex; align-items: center; gap: .45rem; width: 10rem; height: 2.7rem; padding: 0 .72rem; border-radius: .65rem; background: color-mix(in srgb, var(--btn-bg) 76%, transparent); color: var(--faint-text); }
@@ -93,6 +96,14 @@ img { display: block; max-width: 100%; }
 .search-panel input, .drawer-search input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--deep-text); }
 .search-panel input::placeholder, .drawer-search input::placeholder { color: var(--faint-text); }
 .search-panel > button, .drawer-search > button { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .55rem; background: var(--btn-bg); color: var(--primary); }
+/* [249] 下列控件都写了 outline: 0，必须补回可见的键盘焦点指示（对比 .nav-search:focus-within） */
+.search-panel input:focus-visible, .drawer-search input:focus-visible,
+.tool-password-field input:focus-visible, .tool-password-row input:focus-visible,
+.access-gate input:focus-visible, .highlight-controls select:focus-visible,
+.highlight-editor-wrap textarea:focus-visible, .dev-tool-field input:focus-visible {
+	outline: 2px solid color-mix(in srgb, var(--primary) 62%, transparent);
+	outline-offset: 2px;
+}
 .settings-panel { width: 18rem; padding: 1rem; }
 .music-panel { width: 18rem; padding: 1rem; }
 .music-panel p { margin: .7rem 0; color: var(--muted-text); font-size: .78rem; }
@@ -287,7 +298,12 @@ img { display: block; max-width: 100%; }
 .widget-title { display: flex; align-items: center; gap: .48rem; min-height: 1.45rem; color: var(--deep-text); font-weight: 750; }
 .widget-title::before { content: ""; width: .25rem; height: 1.15rem; border-radius: .2rem; background: var(--primary); }
 .widget-title svg { color: var(--primary); }
-.announcement p { margin: .8rem 0 .1rem; color: var(--muted-text); font-size: .86rem; line-height: 1.7; }
+.announcement p { margin: .8rem 0 .1rem; color: var(--muted-text); font-size: .86rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.announcement-history { display: grid; }
+.announcement-history article { margin-top: .15rem; padding-top: .7rem; border-top: 1px dashed var(--line); }
+.announcement-history time { display: block; color: var(--faint-text); font-size: .7rem; }
+.announcement-history p { margin-top: .28rem; }
+.announcement button.widget-more { border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; text-align: left; }
 .category-list { display: grid; gap: .2rem; margin-top: .65rem; }
 .category-list a { display: flex; align-items: center; justify-content: space-between; padding: .52rem .55rem; border-radius: .55rem; color: var(--muted-text); font-size: .86rem; transition: color .16s, background .16s; }
 .category-list a:hover { background: var(--btn-bg); color: var(--primary); }
@@ -684,7 +700,6 @@ img { display: block; max-width: 100%; }
 	.post-list-home .post-bottom, .post-list-compact .post-bottom { align-items: center; flex-direction: row; gap: .45rem; padding-top: .75rem; }
 	.post-list-home .post-tags a, .post-list-compact .post-tags a { padding: .25rem .625rem; font-size: .75rem; line-height: 1rem; }
 	.post-list-home .reading-meta, .post-list-compact .reading-meta { display: none; }
-	.post-list-home .reading-meta, .post-list-compact .reading-meta { font-size: .68rem; }
 	.site-info-version-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
@@ -811,7 +826,6 @@ img { display: block; max-width: 100%; }
 
 .hero-waves { height: 12vh; min-height: 3.5rem; overflow: hidden; isolation: isolate; contain: layout style paint; transform: translateZ(0); backface-visibility: hidden; }
 .hero-waves svg { display: block; width: 100%; height: 100%; overflow: hidden; transform: translateZ(0); backface-visibility: hidden; }
-.hero-waves path { opacity: 1; }
 .hero-waves use { fill: currentColor; }
 .wave-parallax { transform: translateZ(0); backface-visibility: hidden; }
 .wave-layer { transform-box: fill-box; transform-origin: center; will-change: transform; backface-visibility: hidden; animation: wave-slide 25s cubic-bezier(.5, .5, .45, .5) infinite; }
@@ -1454,7 +1468,7 @@ body { font-family: var(--site-body-font, system-ui, sans-serif); }
 	border-radius: .85rem;
 	background: color-mix(in srgb, var(--card-bg-solid) 92%, var(--btn-bg));
 	cursor: pointer;
-	transition: all .2s ease;
+	transition: border-color .2s ease, background-color .2s ease, box-shadow .2s ease, transform .2s ease;
 	user-select: none;
 }
 .storage-card-option:hover {
@@ -1625,6 +1639,7 @@ body { font-family: var(--site-body-font, system-ui, sans-serif); }
 	color: var(--muted-text);
 	font-size: .8rem;
 }
+@keyframes spin { to { transform: rotate(360deg); } }
 .storage-spinner {
 	animation: spin 1s linear infinite;
 	color: var(--primary);

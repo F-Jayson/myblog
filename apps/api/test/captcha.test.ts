@@ -11,6 +11,7 @@ test("captcha codes are six mixed letters and digits without ambiguous character
 	}
 	const image = renderCaptchaSvg("A2B3C4");
 	assert.match(image, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/u);
+	assert.match(image, /feDisplacementMap/u);
 	for (const char of "A2B3C4") assert.match(image, new RegExp(`>${char}<`));
 });
 

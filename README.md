@@ -39,7 +39,7 @@ Windows 也可以直接双击根目录中的 `start.bat`。它优先使用 Power
 
 登录后可在 `/tools/compiler` 使用在线编译器。工具支持 JavaScript/TypeScript、Python、Java、C/C++、C#、Go、Rust、PHP、Ruby、Kotlin、Swift 和 Bash，代码高亮、格式化、标准输入以及双击行号断点调试均在同一页面完成；Python、JavaScript 和 TypeScript 提供真实行追踪，其它语言返回断点元数据和运行诊断。代码执行由 API 调用网络隔离的 Docker 一次性容器完成；未登录用户和被管理员关闭的功能开关都会在前端与 API 两层被拒绝。
 
-`/tools/puml` 是 PlantUML 绘图工具：把 `.puml` 代码粘贴进去就会自动渲染，图片可以复制到剪贴板、导出 PNG（1x/2x/3x）或 SVG，也可以切换配色主题、背景和缩放后全屏查看。图形由 API 侧常驻的 PlantUML 引擎（`plantuml.jar` 的 picoweb 模式）绘制，源码只在本站内使用、不会发送到第三方服务，最多 64 KB，并带缓存、并发上限和按 IP 限流。首次使用前需要下载引擎：
+`/tools/puml` 是 PlantUML 绘图工具：把 `.puml` 代码粘贴进去就会自动渲染，图片可以复制到剪贴板、导出 PNG（1x/2x/3x）或 SVG，也可以切换配色主题、背景和缩放后全屏查看。图形由 API 侧只监听本机回环地址的 PlantUML 进程绘制，源码只在本站内使用、不会发送到第三方服务，最多 64 KB，并带缓存、并发上限和按 IP 限流。首次使用前需要下载引擎：
 
 ```powershell
 pnpm --filter @jayson-blog/api puml:install
@@ -47,7 +47,7 @@ pnpm --filter @jayson-blog/api puml:install
 
 本机需要 Java 17 或更新版本（可用 `PUML_JAVA` 指定路径）。没有 Java 或 jar 时工具会给出安装提示；如果配置了 `PUML_SERVER_URL`，API 会改为请求该远程 PlantUML 服务。类图、ER 图、组件图这类需要图形布局的图默认调用 Graphviz（`dot`，Debian/Ubuntu 上 `apt install graphviz`）；系统里没有 Graphviz 时会自动改用 PlantUML 自带的 Smetana 布局重画一次，只是排版略有差异，不会报错。
 
-安全方面：渲染接口会拒绝 `!include` 读取服务器文件、`!includeurl` 远程抓取以及 `%getenv`、`%load_json` 一类预处理函数（`!include <标准库文件>` 仍然可用），JVM 也从空的临时目录启动。需要注意 PlantUML 的 picoweb 模式只能监听 `0.0.0.0`（它忽略绑定地址设置），端口随机、空闲 5 分钟后自动退出；如果部署在不受信任的局域网里，请用防火墙限制该端口，或改用隔离环境中的 `PUML_SERVER_URL`。
+安全方面：渲染接口会拒绝 `!include` 读取服务器文件、`!includeurl` 远程抓取以及 `%getenv`、`%load_json` 一类预处理函数（`!include <标准库文件>` 仍然可用），JVM 也从空的临时目录启动。本地渲染进程只绑定 `127.0.0.1`，端口随机、空闲 5 分钟后自动退出。没有本机 Java 时才会使用 `PUML_SERVER_URL`。
 
 没有配置数据库时，前端会使用内置演示数据保持页面可预览；配置 MySQL 后，启动脚本会先更新数据库 schema（包括后台公告历史所需的表），再由 API 读取文章、分类、标签、动态和评论。
 

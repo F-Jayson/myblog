@@ -1051,7 +1051,7 @@ app.get("/api/tools/github/releases", requireFeature("githubAccelEnabled", githu
 
 app.post("/api/tools/github/download", requireFeature("githubAccelEnabled", githubAccelDisabledMessage), loadCommentUser, (req: RequestWithCommentUser, res: Response, next: NextFunction) => {
 	try {
-		requireGithubAccelRate("issue", resolveClientIp(req));
+		requireGithubAccelRate(req.commentUser ? "issue" : "issue-guest", resolveClientIp(req));
 		// 节点地址为空时签出来的 ticket 无人能验证，直接按"未配置"返回 503。
 		requireAcceleratorBaseUrl();
 		const input = githubDownloadInput.parse(req.body);
@@ -1100,7 +1100,7 @@ app.get("/api/tools/github/probe/:ticket", requireFeature("githubAccelEnabled", 
 
 app.post("/api/tools/github/clone", requireFeature("githubAccelEnabled", githubAccelDisabledMessage), loadCommentUser, async (req: RequestWithCommentUser, res: Response, next: NextFunction) => {
 	try {
-		requireGithubAccelRate("issue", resolveClientIp(req));
+		requireGithubAccelRate(req.commentUser ? "issue" : "issue-guest", resolveClientIp(req));
 		const input = githubCloneInput.parse(req.body);
 		// publicAllowed 决定 clone 地址是明文仓库路径还是带 ticket 的路径，必须现场问节点。
 		// 公开模式的路径没有 ticket，节点只能按游客限速。
@@ -1116,7 +1116,7 @@ const userProfilePatchInput = z.object({
 	account: z.string().trim().min(3).max(64).regex(/^[a-zA-Z0-9_.-]+$/u).optional(),
 	email: z.union([z.string().trim().email().max(190), z.literal(""), z.null()]).optional(),
 	avatar: z.union([z.string().trim().max(1000).refine((value) => /^(?:https?:\/\/|\/)/iu.test(value), "头像地址必须是 http(s) 或站内路径"), z.literal(""), z.null()]).optional(),
-	password: z.string().min(6).max(200).optional(),
+	password: z.string().min(USER_PASSWORD_MIN_LENGTH).max(200).optional(),
 	currentPassword: z.string().max(200).optional(),
 	emailCode: z.string().trim().regex(/^\d{6}$/u).optional(),
 });
@@ -2801,7 +2801,7 @@ const adminCommentUserBaseInput = z.object({
 	nickname: z.string().trim().min(1).max(120),
 	email: z.union([z.string().trim().email().max(190), z.literal(""), z.null()]).optional(),
 	avatar: z.union([z.string().trim().max(512).regex(/^(?:https?:\/\/|\/)/iu), z.literal(""), z.null()]).optional(),
-	password: z.string().min(6).max(200).optional(),
+	password: z.string().min(USER_PASSWORD_MIN_LENGTH).max(200).optional(),
 	isActive: z.boolean().optional(),
 	role: z.string().trim().max(40).optional(),
 	isAdmin: z.boolean().optional(),
@@ -2814,14 +2814,14 @@ const adminCommentUserUpdateInput = z.object({
 	nickname: z.string().trim().min(1).max(120).optional(),
 	email: z.union([z.string().trim().email().max(190), z.literal(""), z.null()]).optional(),
 	avatar: z.union([z.string().trim().max(512).regex(/^(?:https?:\/\/|\/)/iu), z.literal(""), z.null()]).optional(),
-	password: z.string().min(6).max(200).optional(),
+	password: z.string().min(USER_PASSWORD_MIN_LENGTH).max(200).optional(),
 	isActive: z.boolean().optional(),
 	role: z.string().trim().max(40).optional(),
 	isAdmin: z.boolean().optional(),
 	storageLocation: z.enum(["server", "cloudflare"]).nullable().optional(),
 });
 const adminCommentUserCreateInput = adminCommentUserBaseInput.extend({ password: z.string().min(USER_PASSWORD_MIN_LENGTH).max(200) }).refine((value) => Boolean(value.username?.trim() || value.account?.trim()), { message: "请输入用户账号", path: ["username"] });
-const adminCommentPasswordInput = z.object({ password: z.string().min(6).max(200) });
+const adminCommentPasswordInput = z.object({ password: z.string().min(USER_PASSWORD_MIN_LENGTH).max(200) });
 function parseCommentUserId(value: string) { const id = Number(value); return Number.isSafeInteger(id) && id > 0 ? id : null; }
 function commentUserAccount(input: { username?: string; account?: string }) { return (input.account ?? input.username ?? "").trim(); }
 function commentUserIsAdmin(input: { role?: string; isAdmin?: boolean }) { return input.isAdmin ?? (input.role === "admin" || input.role === "moderator"); }

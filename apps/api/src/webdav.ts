@@ -332,13 +332,20 @@ function matchesEtag(header: string | undefined, etag: string) {
 	return header.split(",").map((value) => value.trim()).some((value) => value === "*" || value === target);
 }
 
+function representationEtag(node: { etag: string; mimeType: string; name: string }) {
+	const headers = webDavContentHeaders(node.mimeType || "application/octet-stream", node.name);
+	// 附件下载和内联打开是不同的表示。旧的 inline 缓存不能再靠原来的 ETag 命中 304。
+	return headers.contentType === "application/octet-stream" ? `${node.etag}-att` : node.etag;
+}
+
 async function handleGet(req: Request, res: Response, owner: DriveOwner, path: string) {
 	const handle = await openDriveFile(owner, path);
-	if (req.header("if-none-match") && matchesEtag(req.header("if-none-match"), handle.node.etag)) {
-		res.status(304).setHeader("ETag", driveEtagHeader(handle.node.etag)).end();
+	const etag = representationEtag(handle.node);
+	if (req.header("if-none-match") && matchesEtag(req.header("if-none-match"), etag)) {
+		res.status(304).setHeader("ETag", driveEtagHeader(etag)).end();
 		return;
 	}
-	if (req.header("if-match") && !matchesEtag(req.header("if-match"), handle.node.etag)) {
+	if (req.header("if-match") && !matchesEtag(req.header("if-match"), etag)) {
 		throw new DriveError(412, "ETag 不匹配");
 	}
 	const size = handle.size;
@@ -367,7 +374,7 @@ async function handleGet(req: Request, res: Response, owner: DriveOwner, path: s
 	res.setHeader("X-Content-Type-Options", "nosniff");
 	res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
 	res.setHeader("Accept-Ranges", "bytes");
-	res.setHeader("ETag", driveEtagHeader(handle.node.etag));
+	res.setHeader("ETag", driveEtagHeader(etag));
 	res.setHeader("Last-Modified", nodeTimestamp(handle.node).toUTCString());
 	res.setHeader("Cache-Control", "private, no-cache");
 	if (req.method === "HEAD") {

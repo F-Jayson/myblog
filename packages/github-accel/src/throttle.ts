@@ -14,6 +14,11 @@ export interface ThrottleOptions {
 	readonly burstSeconds?: number;
 	/** 注入时钟，单测用。 */
 	readonly now?: () => number;
+	/**
+	 * 游客档把同一 IP 的多条连接算进同一个桶。
+	 * 返回值与本地 reserve 相同：0 表示这 `bytes` 已经扣掉，正数是还要等的毫秒。
+	 */
+	readonly reserveShared?: (bytes: number, now: number) => number;
 }
 
 const DEFAULT_BURST_SECONDS = 0.1;
@@ -35,6 +40,7 @@ class ThrottleStream extends Transform {
 	private readonly bytesPerSecond: number;
 	private readonly capacity: number;
 	private readonly clock: () => number;
+	private readonly reserveShared: ((bytes: number, now: number) => number) | undefined;
 	private tokens: number;
 	private lastRefill: number;
 	private timer: NodeJS.Timeout | null = null;
@@ -51,6 +57,7 @@ class ThrottleStream extends Transform {
 			: DEFAULT_BURST_SECONDS;
 		this.capacity = Math.max(this.bytesPerSecond * burstSeconds, MIN_CAPACITY_BYTES);
 		this.clock = options.now ?? Date.now;
+		this.reserveShared = options.reserveShared;
 		// 开局满桶：首包立即可发，否则小文件会被硬生生压出一个令牌的延迟。
 		this.tokens = this.capacity;
 		this.lastRefill = this.clock();
@@ -78,6 +85,9 @@ class ThrottleStream extends Transform {
 		if (pending === null || this.halted) return;
 
 		for (;;) {
+			// push 同步触发的 'error'/destroy 会把 halted 置位，循环里必须重检，
+			// 否则会继续往一个已销毁的流里推数据。
+			if (this.halted) return;
 			const remaining = pending.chunk.length - pending.offset;
 			if (remaining <= 0) {
 				this.pending = null;
@@ -101,6 +111,7 @@ class ThrottleStream extends Transform {
 
 	/** 令牌够就扣掉并返回 0，不够就返回还需等待的毫秒数（不预扣：等待期间可能被 destroy）。 */
 	private reserve(bytes: number): number {
+		if (this.reserveShared) return this.reserveShared(bytes, this.clock());
 		this.refill();
 		if (this.tokens >= bytes) {
 			this.tokens -= bytes;
@@ -156,16 +167,33 @@ export function createThrottleStream(options: ThrottleOptions): Transform {
  * 用 pipeline 而不是裸 pipe：出错时它会把上游与 dest 一起拆掉，
  * 这里再显式 destroy 一次 dest，保证中断的响应不会让 socket 半开。
  */
-export function pipeToClient(source: Readable, dest: Writable, bytesPerSecond: number, now?: () => number): void {
+export function pipeToClient(
+	source: Readable,
+	dest: Writable,
+	bytesPerSecond: number,
+	now?: () => number,
+	reserveShared?: (bytes: number, now: number) => number,
+): void {
 	if (!(bytesPerSecond > 0)) {
 		// 0 表示不限速：保持旧行为（裸 pipe），连一层 Transform 都不额外建。
 		// 但仍要接管 source 的错误，否则一个 'error' 事件就能打崩进程。
 		source.on("error", () => dest.destroy());
+		// 客户端提前断开（dest 先 close/finish）时手动拆掉上游，否则文件句柄会挂到
+		// 读完整份文件才释放——大文件 + 反复中断就够把 fd 耗尽。
+		dest.on("close", () => {
+			if (!dest.writableFinished) source.destroy();
+		});
 		source.pipe(dest);
 		return;
 	}
-	pipeline(source, createThrottleStream({ bytesPerSecond, now }), dest, (error: Error | null | undefined) => {
+	pipeline(source, createThrottleStream({ bytesPerSecond, now, reserveShared }), dest, (error: Error | null | undefined) => {
 		// Node 的 pipeline 成功时回调参数可能是 undefined 而不是 null，两种都要当成功处理。
-		if (error !== null && error !== undefined) dest.destroy();
+		if (error === null || error === undefined) return;
+		// 客户端断开的 ECONNRESET/EPIPE 属正常中断，只记录其余错误，方便排查上游故障。
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ECONNRESET" && code !== "EPIPE" && code !== "ERR_STREAM_PREMATURE_CLOSE") {
+			console.warn("[throttle] 传输中断:", error.message);
+		}
+		dest.destroy();
 	});
 }

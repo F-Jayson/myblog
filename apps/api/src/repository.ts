@@ -2255,15 +2255,17 @@ export async function createAdminUser(input: { username: string; password: strin
 	return Number(result.insertId);
 }
 
-export async function assertRetainsActiveSuperadmin(targetId: number, next: { role?: "admin" | "superadmin"; isActive?: boolean; deleted?: boolean }) {
-	const [[row]] = await pool.query<RowDataPacket[]>(
+async function assertRetainsActiveSuperadmin(db: { query: mysql.Pool["query"] }, targetId: number, next: { role?: "admin" | "superadmin"; isActive?: boolean; deleted?: boolean }) {
+	// 锁住全部启用的超级管理员行，避免两个请求同时看到「还有另一个」然后都降级。
+	await db.query("SELECT id FROM admin_users WHERE role = 'superadmin' AND is_active <> 0 FOR UPDATE");
+	const [[row]] = await db.query<RowDataPacket[]>(
 		"SELECT role, is_active AS isActive FROM admin_users WHERE id = ? LIMIT 1",
 		[targetId],
 	);
 	if (!row || row.role !== "superadmin" || Number(row.isActive) === 0) return;
 	const removesSuperadmin = next.deleted === true || next.isActive === false || (next.role !== undefined && next.role !== "superadmin");
 	if (!removesSuperadmin) return;
-	const [[countRow]] = await pool.query<RowDataPacket[]>(
+	const [[countRow]] = await db.query<RowDataPacket[]>(
 		"SELECT COUNT(*) AS total FROM admin_users WHERE role = 'superadmin' AND is_active <> 0 AND id <> ?",
 		[targetId],
 	);
@@ -2273,37 +2275,62 @@ export async function assertRetainsActiveSuperadmin(targetId: number, next: { ro
 }
 
 export async function updateAdminUser(id: number, input: { username?: string; password?: string; displayName?: string; role?: "admin" | "superadmin"; isActive?: boolean }) {
-	await assertRetainsActiveSuperadmin(id, { role: input.role, isActive: input.isActive });
+	const passwordHash = input.password !== undefined ? await hashAdminPassword(input.password) : undefined;
 	const fields: string[] = [];
 	const values: Array<string | number | boolean> = [];
 	if (input.username !== undefined) { fields.push("username = ?"); values.push(input.username); }
-	if (input.password !== undefined) { fields.push("password_hash = ?"); values.push(await hashAdminPassword(input.password)); }
+	if (passwordHash !== undefined) { fields.push("password_hash = ?"); values.push(passwordHash); }
 	if (input.displayName !== undefined) { fields.push("display_name = ?"); values.push(input.displayName.trim() || input.username || ""); }
 	if (input.role !== undefined) { fields.push("role = ?"); values.push(input.role); }
 	if (input.isActive !== undefined) { fields.push("is_active = ?"); values.push(input.isActive); }
 	if (!fields.length) return false;
-	const [[existing]] = await pool.query<RowDataPacket[]>("SELECT id FROM admin_users WHERE id = ? LIMIT 1", [id]);
-	if (!existing) return false;
-	values.push(id);
-	await pool.execute(`UPDATE admin_users SET ${fields.join(", ")} WHERE id = ?`, values);
-	if (input.password !== undefined || input.isActive === false) {
-		await pool.execute("DELETE FROM admin_sessions WHERE user_id = ?", [id]);
-	}
-	return true;
-}
-
-export async function resetAdminPassword(id: number, password: string) {
-	await assertRetainsActiveSuperadmin(id, {});
-	const [result] = await pool.execute<ResultSetHeader>("UPDATE admin_users SET password_hash = ? WHERE id = ?", [await hashAdminPassword(password), id]);
-	if (result.affectedRows) await pool.execute("DELETE FROM admin_sessions WHERE user_id = ?", [id]);
-	return result.affectedRows > 0;
-}
-
-export async function deleteAdminUser(id: number) {
-	await assertRetainsActiveSuperadmin(id, { deleted: true });
 	const connection = await pool.getConnection();
 	try {
 		await connection.beginTransaction();
+		await assertRetainsActiveSuperadmin(connection, id, { role: input.role, isActive: input.isActive });
+		const [[existing]] = await connection.query<RowDataPacket[]>("SELECT id FROM admin_users WHERE id = ? LIMIT 1", [id]);
+		if (!existing) {
+			await connection.rollback();
+			return false;
+		}
+		values.push(id);
+		await connection.execute(`UPDATE admin_users SET ${fields.join(", ")} WHERE id = ?`, values);
+		if (passwordHash !== undefined || input.isActive === false) {
+			await connection.execute("DELETE FROM admin_sessions WHERE user_id = ?", [id]);
+		}
+		await connection.commit();
+		return true;
+	} catch (error) {
+		await connection.rollback();
+		throw error;
+	} finally {
+		connection.release();
+	}
+}
+
+export async function resetAdminPassword(id: number, password: string) {
+	const passwordHash = await hashAdminPassword(password);
+	const connection = await pool.getConnection();
+	try {
+		await connection.beginTransaction();
+		await assertRetainsActiveSuperadmin(connection, id, {});
+		const [result] = await connection.execute<ResultSetHeader>("UPDATE admin_users SET password_hash = ? WHERE id = ?", [passwordHash, id]);
+		if (result.affectedRows) await connection.execute("DELETE FROM admin_sessions WHERE user_id = ?", [id]);
+		await connection.commit();
+		return result.affectedRows > 0;
+	} catch (error) {
+		await connection.rollback();
+		throw error;
+	} finally {
+		connection.release();
+	}
+}
+
+export async function deleteAdminUser(id: number) {
+	const connection = await pool.getConnection();
+	try {
+		await connection.beginTransaction();
+		await assertRetainsActiveSuperadmin(connection, id, { deleted: true });
 		await connection.execute("DELETE FROM admin_sessions WHERE user_id = ?", [id]);
 		const [result] = await connection.execute<ResultSetHeader>("DELETE FROM admin_users WHERE id = ?", [id]);
 		await connection.commit();
