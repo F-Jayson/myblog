@@ -1,8 +1,9 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Request } from "express";
 import type { RowDataPacket } from "mysql2";
 import { pool } from "./db.js";
 import { resolveClientIp } from "./clientIp.js";
+import { derivePassword } from "./passwordKdf.js";
 
 export const ACCESS_PASSWORD_MIN = 4;
 export const ACCESS_PASSWORD_MAX = 64;
@@ -59,7 +60,7 @@ export function assertHintOmitsPassword(hint: string | null | undefined, passwor
 	if (hint && password && hint.includes(password)) throw new AccessPasswordError("密码提示不能包含密码");
 }
 
-export function resolveAccessSecret(input: {
+export async function resolveAccessSecret(input: {
 	accessPassword?: string | null;
 	accessPasswordHint?: string | null;
 	existingHash?: string | null;
@@ -71,7 +72,7 @@ export function resolveAccessSecret(input: {
 		if (input.accessPasswordHint) throw new AccessPasswordError("请先设置访问密码");
 		return { passwordHash: null as string | null, hint: null as string | null };
 	}
-	const passwordHash = input.accessPassword === undefined ? existingHash : hashAccessPassword(input.accessPassword);
+	const passwordHash = input.accessPassword === undefined ? existingHash : await hashAccessPassword(input.accessPassword);
 	const hint = input.accessPasswordHint === undefined ? existingHint : (input.accessPasswordHint?.trim() || null);
 	if (hint && !passwordHash) throw new AccessPasswordError("请先设置访问密码");
 	if (input.accessPassword) assertHintOmitsPassword(hint, input.accessPassword);
@@ -83,12 +84,12 @@ export function readSubmittedAccessPassword(value: unknown) {
 	return value;
 }
 
-export function hashAccessPassword(password: string, salt = randomBytes(16).toString("hex")) {
-	const derived = scryptSync(password, salt, ACCESS_PASSWORD_KEYLEN).toString("hex");
+export async function hashAccessPassword(password: string, salt = randomBytes(16).toString("hex")) {
+	const derived = (await derivePassword(password, salt, ACCESS_PASSWORD_KEYLEN)).toString("hex");
 	return `scrypt$${salt}$${derived}`;
 }
 
-export function verifyAccessPassword(password: string, encoded: string) {
+export async function verifyAccessPassword(password: string, encoded: string) {
 	// [138] 严格校验存储格式 `scrypt$salt$hex`：不校验算法前缀与长度时，
 	// 任何 "x$y$hex" 都会被当成合法哈希参与比对，脏数据/降级哈希无从发现
 	const parts = encoded.split("$");
@@ -98,7 +99,7 @@ export function verifyAccessPassword(password: string, encoded: string) {
 	if (expectedHex.length !== ACCESS_PASSWORD_KEYLEN * 2) return false;
 	if (!/^[0-9a-f]+$/iu.test(expectedHex)) return false;
 	try {
-		const actual = scryptSync(password, salt, ACCESS_PASSWORD_KEYLEN);
+		const actual = await derivePassword(password, salt, ACCESS_PASSWORD_KEYLEN);
 		const expected = Buffer.from(expectedHex, "hex");
 		return actual.length === expected.length && timingSafeEqual(actual, expected);
 	} catch {
@@ -507,7 +508,7 @@ export async function verifyAndApplyAccessPassword(
 	}
 
 	const submitted = readSubmittedAccessPassword(submittedPassword);
-	if (!submitted || !verifyAccessPassword(submitted, expectedHash)) {
+	if (!submitted || !(await verifyAccessPassword(submitted, expectedHash))) {
 		const failure = await recordAccessFailure(targetKey, req);
 		if (failure.inCooldown) {
 			const durationText = formatCooldownTime(failure.cooldownSeconds ?? 86400);

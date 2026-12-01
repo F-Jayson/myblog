@@ -1,10 +1,11 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import type mysql from "mysql2/promise";
 import nodemailer from "nodemailer";
 import { commentEmailCodeDigest, createEmailCode, emailCodeMatches, type EmailCodeScope } from "./emailCode.js";
 import { renderVerificationCodeEmail, renderNotificationEmail } from "./mailTemplates.js";
 import { resolveAccessSecret } from "./accessPassword.js";
+import { derivePassword } from "./passwordKdf.js";
 import { UserDeletionBlockedError, userOwnsKnowledgeData } from "./knowledge/index.js";
 import { pool } from "./db.js";
 import { displayIpLocation, locateIp } from "./ipLocation.js";
@@ -204,21 +205,26 @@ export type AdminUser = {
 
 export type AdminPrincipal = AdminUser | { id: null; username: string; displayName: string; role: "legacy"; isActive: true };
 
-function hashAdminPassword(password: string, salt = randomBytes(16).toString("hex")) {
-	const derived = scryptSync(password, salt, ADMIN_PASSWORD_KEYLEN).toString("hex");
+const DUMMY_PASSWORD_SALT = "11".repeat(16);
+
+async function hashAdminPassword(password: string, salt = randomBytes(16).toString("hex")) {
+	const derived = (await derivePassword(password, salt, ADMIN_PASSWORD_KEYLEN)).toString("hex");
 	return `scrypt$${salt}$${derived}`;
 }
 
-function verifyAdminPassword(password: string, encoded: string) {
-	const [, salt, expectedHex] = encoded.split("$");
-	if (!salt || !expectedHex || expectedHex.length % 2 !== 0) return false;
-	try {
-		const actual = scryptSync(password, salt, expectedHex.length / 2);
-		const expected = Buffer.from(expectedHex, "hex");
-		return actual.length === expected.length && timingSafeEqual(actual, expected);
-	} catch {
-		return false;
-	}
+async function verifyAdminPassword(password: string, encoded: string | null) {
+	return verifyScryptPassword(password, encoded);
+}
+
+async function verifyScryptPassword(password: string, encoded: string | null) {
+	const parts = encoded?.split("$") ?? [];
+	const wellFormed = parts.length === 3 && parts[0] === "scrypt" && parts[1] && parts[2] && parts[2].length % 2 === 0;
+	const salt = wellFormed ? parts[1]! : DUMMY_PASSWORD_SALT;
+	const keylen = wellFormed ? parts[2]!.length / 2 : 64;
+	const actual = await derivePassword(password, salt, keylen);
+	if (!wellFormed) return false;
+	const expected = Buffer.from(parts[2]!, "hex");
+	return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 function mapAdminUser(row: RowDataPacket): AdminUser {
@@ -238,19 +244,13 @@ function sessionHash(token: string) {
 	return createHash("sha256").update(token).digest("hex");
 }
 
-function hashCommentPassword(password: string, salt = randomBytes(16).toString("hex")) {
-	const derived = scryptSync(password, salt, COMMENT_PASSWORD_KEYLEN).toString("hex");
+export async function hashCommentPassword(password: string, salt = randomBytes(16).toString("hex")) {
+	const derived = (await derivePassword(password, salt, COMMENT_PASSWORD_KEYLEN)).toString("hex");
 	return `scrypt$${salt}$${derived}`;
 }
 
-function verifyCommentPassword(password: string, encoded: string) {
-	const [, salt, expectedHex] = encoded.split("$");
-	if (!salt || !expectedHex || expectedHex.length % 2 !== 0) return false;
-	try {
-		const actual = scryptSync(password, salt, expectedHex.length / 2);
-		const expected = Buffer.from(expectedHex, "hex");
-		return actual.length === expected.length && timingSafeEqual(actual, expected);
-	} catch { return false; }
+export async function verifyCommentPassword(password: string, encoded: string | null) {
+	return verifyScryptPassword(password, encoded);
 }
 
 export function randomPresetAvatar() {
@@ -775,7 +775,8 @@ export async function verifyCommentUserCredentials(accountOrEmail: string, passw
 		"SELECT * FROM comment_users WHERE (LOWER(account) = ? OR LOWER(email) = ?) AND is_active <> 0 LIMIT 1",
 		[login, login],
 	);
-	if (!row || !verifyCommentPassword(password, String(row.password_hash))) return null;
+	const passwordOk = await verifyCommentPassword(password, row ? String(row.password_hash) : null);
+	if (!row || !passwordOk) return null;
 	const user = { ...mapCommentUser(row), is_active: true, isActive: true };
 	// 非枚举：只把本次校验读到的哈希交给调用方，登录接口的 JSON 不会带出。
 	Object.defineProperty(user, "passwordHash", { value: String(row.password_hash), enumerable: false });
@@ -799,7 +800,8 @@ export async function authenticateCommentUser(accountOrEmail: string, password: 
 		"SELECT * FROM comment_users WHERE (LOWER(account) = ? OR LOWER(email) = ?) AND is_active <> 0 LIMIT 1",
 		[login, login],
 	);
-	if (!row || !verifyCommentPassword(password, String(row.password_hash))) return null;
+	const passwordOk = await verifyCommentPassword(password, row ? String(row.password_hash) : null);
+	if (!row || !passwordOk) return null;
 	const user = mapCommentUser(row);
 	await pool.execute("UPDATE comment_users SET last_login_at = NOW() WHERE id = ?", [user.id]);
 	const token = randomBytes(32).toString("base64url");
@@ -834,7 +836,7 @@ export async function registerCommentUser(input: {
 	const avatar = input.avatar?.trim() || randomPresetAvatar();
 	const [result] = await pool.execute<ResultSetHeader>(
 		"INSERT INTO comment_users (account, nickname, email, password_hash, avatar_url, avatar_source, registration_ip) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		[input.account.trim(), input.nickname.trim(), input.email?.trim().toLowerCase() || null, hashCommentPassword(input.password), avatar, input.avatarSource ?? "preset", input.registrationIp ?? ""],
+		[input.account.trim(), input.nickname.trim(), input.email?.trim().toLowerCase() || null, await hashCommentPassword(input.password), avatar, input.avatarSource ?? "preset", input.registrationIp ?? ""],
 	);
 	const [[row]] = await pool.query<RowDataPacket[]>("SELECT * FROM comment_users WHERE id = ? LIMIT 1", [result.insertId]);
 	const user = mapCommentUser(row);
@@ -1318,7 +1320,7 @@ export async function createUserStorageItem(input: { userId: number; kind?: stri
 		const usage = await lockedUserUsage(connection, input.userId);
 		if (usage.total + byteSize > limitBytes) throw new Error(`用户共享空间不足（上限 ${Math.round(limitBytes / 1024 / 1024)}MB）`);
 		const token = input.isPublic ? randomBytes(32).toString("base64url") : null;
-		const secret = resolveAccessSecret({ accessPassword: input.accessPassword ?? null, accessPasswordHint: input.accessPasswordHint ?? null });
+		const secret = await resolveAccessSecret({ accessPassword: input.accessPassword ?? null, accessPasswordHint: input.accessPasswordHint ?? null });
 		const limitViews = Boolean(input.limitViews);
 		const maxViews = limitViews && input.maxViews ? Math.max(1, Math.floor(input.maxViews)) : null;
 		const [result] = await connection.execute<ResultSetHeader>("INSERT INTO user_storage_items (user_id, kind, name, storage_url, storage_key, mime_type, byte_size, is_public, public_token, access_password_hash, access_password_hint, limit_views, max_views) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [input.userId, input.kind ?? "image_host", (input.name ?? "").slice(0, 255), input.url, input.storageKey ?? "", input.mimeType ?? "application/octet-stream", byteSize, Boolean(input.isPublic), token, secret.passwordHash, secret.hint, limitViews, maxViews]);
@@ -1349,7 +1351,7 @@ export async function updateUserStorageSettings(userId: number, id: number, inpu
 		const token = isPublic
 			? (regenerate || !row.public_token ? randomBytes(32).toString("base64url") : String(row.public_token))
 			: null;
-		const secret = resolveAccessSecret({ accessPassword: input.accessPassword, accessPasswordHint: input.accessPasswordHint, existingHash: row.access_password_hash ? String(row.access_password_hash) : null, existingHint: row.access_password_hint ? String(row.access_password_hint) : null });
+		const secret = await resolveAccessSecret({ accessPassword: input.accessPassword, accessPasswordHint: input.accessPasswordHint, existingHash: row.access_password_hash ? String(row.access_password_hash) : null, existingHint: row.access_password_hint ? String(row.access_password_hint) : null });
 		const limitViews = input.limitViews !== undefined ? Boolean(input.limitViews) : Boolean(Number(row.limit_views));
 		const rawMaxViews = input.maxViews !== undefined ? input.maxViews : (row.max_views !== null ? Number(row.max_views) : null);
 		const maxViews = limitViews && rawMaxViews ? Math.max(1, Math.floor(rawMaxViews)) : null;
@@ -1381,7 +1383,7 @@ export async function createUserClipboard(input: { userId: number; title?: strin
 		const usage = await lockedUserUsage(connection, input.userId);
 		if (usage.total + byteSize > limitBytes) throw new Error(`用户共享空间不足（上限 ${Math.round(limitBytes / 1024 / 1024)}MB）`);
 		const token = input.isPublic ? randomBytes(32).toString("base64url") : null;
-		const secret = resolveAccessSecret({ accessPassword: input.accessPassword ?? null, accessPasswordHint: input.accessPasswordHint ?? null });
+		const secret = await resolveAccessSecret({ accessPassword: input.accessPassword ?? null, accessPasswordHint: input.accessPasswordHint ?? null });
 		const limitViews = Boolean(input.limitViews);
 		const maxViews = limitViews && input.maxViews ? Math.max(1, Math.floor(input.maxViews)) : null;
 		const [result] = await connection.execute<ResultSetHeader>("INSERT INTO user_clipboards (user_id, title, content, content_type, language, byte_size, is_public, public_token, access_password_hash, access_password_hint, limit_views, max_views) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [input.userId, (input.title ?? "未命名剪贴板").slice(0, 255), input.content, contentType, language, byteSize, Boolean(input.isPublic), token, secret.passwordHash, secret.hint, limitViews, maxViews]);
@@ -1418,7 +1420,7 @@ export async function updateUserClipboard(userId: number, id: number, input: { t
 		const regenerate = Boolean(input.regenerateShareToken);
 		const isPublic = input.isPublic === undefined ? (regenerate ? true : existing.isPublic) : input.isPublic;
 		const token = isPublic ? (regenerate || !existing.publicToken ? randomBytes(32).toString("base64url") : existing.publicToken) : null;
-		const secret = resolveAccessSecret({ accessPassword: input.accessPassword, accessPasswordHint: input.accessPasswordHint, existingHash: row.access_password_hash ? String(row.access_password_hash) : null, existingHint: row.access_password_hint ? String(row.access_password_hint) : null });
+		const secret = await resolveAccessSecret({ accessPassword: input.accessPassword, accessPasswordHint: input.accessPasswordHint, existingHash: row.access_password_hash ? String(row.access_password_hash) : null, existingHint: row.access_password_hint ? String(row.access_password_hint) : null });
 		const limitViews = input.limitViews !== undefined ? Boolean(input.limitViews) : existing.limitViews;
 		const rawMaxViews = input.maxViews !== undefined ? input.maxViews : existing.maxViews;
 		const maxViews = limitViews && rawMaxViews ? Math.max(1, Math.floor(rawMaxViews)) : null;
@@ -1539,7 +1541,8 @@ export async function getCommentUserById(id: number) {
 
 export async function verifyCommentUserPassword(id: number, password: string) {
 	const [[row]] = await pool.query<RowDataPacket[]>("SELECT password_hash FROM comment_users WHERE id = ? LIMIT 1", [id]);
-	return Boolean(row && verifyCommentPassword(password, String(row.password_hash)));
+	const passwordOk = await verifyCommentPassword(password, row ? String(row.password_hash) : null);
+	return Boolean(row) && passwordOk;
 }
 
 export async function listAdminCommentUsers() {
@@ -1572,7 +1575,7 @@ export async function updateCommentUser(id: number, input: { account?: string; n
 	if (input.nickname !== undefined) { fields.push("nickname = ?"); values.push(input.nickname.trim()); }
 	if (input.email !== undefined) { fields.push("email = ?"); values.push(input.email?.trim().toLowerCase() || null); }
 	if (input.avatar !== undefined) { fields.push("avatar_url = ?"); values.push(input.avatar?.trim() || randomPresetAvatar()); }
-	if (input.password !== undefined) { fields.push("password_hash = ?"); values.push(hashCommentPassword(input.password)); }
+	if (input.password !== undefined) { fields.push("password_hash = ?"); values.push(await hashCommentPassword(input.password)); }
 	if (input.isActive !== undefined) { fields.push("is_active = ?"); values.push(input.isActive); }
 	if (input.isAdmin !== undefined) { fields.push("is_admin = ?"); values.push(input.isAdmin); }
 	if (input.storageLocation !== undefined) {
@@ -1599,7 +1602,7 @@ export async function deleteCommentUser(id: number) {
 }
 
 export async function resetCommentUserPassword(id: number, password: string) {
-	const [result] = await pool.execute<ResultSetHeader>("UPDATE comment_users SET password_hash = ? WHERE id = ?", [hashCommentPassword(password), id]);
+	const [result] = await pool.execute<ResultSetHeader>("UPDATE comment_users SET password_hash = ? WHERE id = ?", [await hashCommentPassword(password), id]);
 	if (result.affectedRows) {
 		await pool.execute("DELETE FROM comment_sessions WHERE user_id = ?", [id]);
 		await pool.execute("UPDATE kb_user_grants SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL", [id]);
@@ -1648,7 +1651,7 @@ export async function createPost(input: AdminPostInput) {
 		const categoryId = categoryIds[0] ?? null;
 		const words = input.content.trim() ? input.content.trim().split(/\s+/u).length : 0;
 		const status = input.status ?? "published";
-		const secret = resolveAccessSecret({
+		const secret = await resolveAccessSecret({
 			accessPassword: input.accessPassword,
 			accessPasswordHint: input.accessPasswordHint,
 		});
@@ -1829,7 +1832,7 @@ export async function updatePost(id: number, input: AdminPostInput) {
 		const words = input.content.trim() ? input.content.trim().split(/\s+/u).length : 0;
 		const status = input.status ?? "published";
 		const accessPassword = input.clearAccessPassword && !input.accessPassword ? null : input.accessPassword;
-		const secret = resolveAccessSecret({
+		const secret = await resolveAccessSecret({
 			accessPassword,
 			accessPasswordHint: input.accessPasswordHint,
 			existingHash: existing[0].access_password_hash ? String(existing[0].access_password_hash) : null,
@@ -2193,7 +2196,8 @@ export async function verifyAdminCredentials(username: string, password: string)
 	const login = username.trim();
 	if (!login || !password) return null;
 	const [[row]] = await pool.query<RowDataPacket[]>("SELECT * FROM admin_users WHERE username = ? LIMIT 1", [login]);
-	if (!row || !Boolean(Number(row.is_active)) || !verifyAdminPassword(password, String(row.password_hash))) return null;
+	const passwordOk = await verifyAdminPassword(password, row ? String(row.password_hash) : null);
+	if (!row || !Boolean(Number(row.is_active)) || !passwordOk) return null;
 	const user = mapAdminUser(row);
 	// 非枚举：只把本次校验读到的哈希交给调用方，避免序列化进接口响应。
 	Object.defineProperty(user, "passwordHash", { value: String(row.password_hash), enumerable: false });
@@ -2213,7 +2217,8 @@ export async function getAdminPasswordState(username: string): Promise<{ passwor
 
 export async function authenticateAdmin(username: string, password: string) {
 	const [[row]] = await pool.query<RowDataPacket[]>("SELECT * FROM admin_users WHERE username = ? LIMIT 1", [username]);
-	if (!row || !Boolean(Number(row.is_active)) || !verifyAdminPassword(password, String(row.password_hash))) return null;
+	const passwordOk = await verifyAdminPassword(password, row ? String(row.password_hash) : null);
+	if (!row || !Boolean(Number(row.is_active)) || !passwordOk) return null;
 	const user = mapAdminUser(row);
 	await pool.execute("UPDATE admin_users SET last_login_at = NOW() WHERE id = ?", [user.id]);
 	const token = randomBytes(32).toString("base64url");
@@ -2245,7 +2250,7 @@ export async function listAdminUsers() {
 export async function createAdminUser(input: { username: string; password: string; displayName?: string; role?: "admin" | "superadmin" }) {
 	const [result] = await pool.execute<ResultSetHeader>(
 		"INSERT INTO admin_users (username, display_name, password_hash, role, is_active) VALUES (?, ?, ?, ?, TRUE)",
-		[input.username, input.displayName?.trim() || input.username, hashAdminPassword(input.password), input.role ?? "admin"],
+		[input.username, input.displayName?.trim() || input.username, await hashAdminPassword(input.password), input.role ?? "admin"],
 	);
 	return Number(result.insertId);
 }
@@ -2272,7 +2277,7 @@ export async function updateAdminUser(id: number, input: { username?: string; pa
 	const fields: string[] = [];
 	const values: Array<string | number | boolean> = [];
 	if (input.username !== undefined) { fields.push("username = ?"); values.push(input.username); }
-	if (input.password !== undefined) { fields.push("password_hash = ?"); values.push(hashAdminPassword(input.password)); }
+	if (input.password !== undefined) { fields.push("password_hash = ?"); values.push(await hashAdminPassword(input.password)); }
 	if (input.displayName !== undefined) { fields.push("display_name = ?"); values.push(input.displayName.trim() || input.username || ""); }
 	if (input.role !== undefined) { fields.push("role = ?"); values.push(input.role); }
 	if (input.isActive !== undefined) { fields.push("is_active = ?"); values.push(input.isActive); }
@@ -2289,7 +2294,7 @@ export async function updateAdminUser(id: number, input: { username?: string; pa
 
 export async function resetAdminPassword(id: number, password: string) {
 	await assertRetainsActiveSuperadmin(id, {});
-	const [result] = await pool.execute<ResultSetHeader>("UPDATE admin_users SET password_hash = ? WHERE id = ?", [hashAdminPassword(password), id]);
+	const [result] = await pool.execute<ResultSetHeader>("UPDATE admin_users SET password_hash = ? WHERE id = ?", [await hashAdminPassword(password), id]);
 	if (result.affectedRows) await pool.execute("DELETE FROM admin_sessions WHERE user_id = ?", [id]);
 	return result.affectedRows > 0;
 }
@@ -2360,7 +2365,7 @@ export async function createAdminDriveFile(input: {
 	accessPassword?: string | null;
 	accessPasswordHint?: string | null;
 }) {
-	const secret = resolveAccessSecret({ accessPassword: input.accessPassword ?? null, accessPasswordHint: input.accessPasswordHint ?? null });
+	const secret = await resolveAccessSecret({ accessPassword: input.accessPassword ?? null, accessPasswordHint: input.accessPasswordHint ?? null });
 	const [result] = await pool.execute<ResultSetHeader>(
 		"INSERT INTO admin_drive_files (owner_admin_id, owner_username, original_name, storage_name, mime_type, byte_size, public_token, access_password_hash, access_password_hint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		[input.ownerAdminId, input.ownerUsername, input.originalName, input.storageName, input.mimeType, input.byteSize, input.publicToken, secret.passwordHash, secret.hint],
@@ -2390,7 +2395,7 @@ export async function updateAdminDriveAccessPassword(id: number, owner: DriveOwn
 	const [[existing]] = await pool.query<RowDataPacket[]>(`SELECT ${adminDriveProjection} FROM admin_drive_files WHERE id = ? AND ${clause.sql} LIMIT 1`, [id, ...clause.params]);
 	if (!existing) return null;
 	const current = mapAdminDrive(existing);
-	const secret = resolveAccessSecret({ accessPassword: input.accessPassword, accessPasswordHint: input.accessPasswordHint, existingHash: current.accessPasswordHash, existingHint: current.accessPasswordHint });
+	const secret = await resolveAccessSecret({ accessPassword: input.accessPassword, accessPasswordHint: input.accessPasswordHint, existingHash: current.accessPasswordHash, existingHint: current.accessPasswordHint });
 	await pool.execute(
 		`UPDATE admin_drive_files SET access_password_hash = ?, access_password_hint = ? WHERE id = ? AND ${clause.sql}`,
 		[secret.passwordHash, secret.hint, id, ...clause.params],
