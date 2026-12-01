@@ -46,6 +46,8 @@ function parseStoredNumberList(value: unknown): number[] {
 		.filter((item) => Number.isInteger(item) && item > 0);
 }
 
+export const PKCE_MIN_CHALLENGE_LENGTH = 40;
+
 export interface OAuthClient {
 	clientId: string;
 	clientName: string;
@@ -190,7 +192,7 @@ export async function createAuthorizationCode(params: {
 	if (method !== "S256") {
 		throw new KbAgentError("invalid_request", "仅支持 S256 PKCE 验证方式", 400);
 	}
-	if (!params.codeChallenge || params.codeChallenge.length < 40) {
+	if (!params.codeChallenge || params.codeChallenge.length < PKCE_MIN_CHALLENGE_LENGTH) {
 		throw new KbAgentError("invalid_request", "code_challenge 长度不合规", 400);
 	}
 	// scope 白名单：超出系统能力范围的 scope 不允许落库
