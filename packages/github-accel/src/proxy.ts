@@ -23,7 +23,7 @@ export const HOP_BY_HOP_HEADERS: ReadonlySet<string> = new Set([
 	"proxy-connection",
 ]);
 
-export type ProxyFailureCode = "HOST_NOT_ALLOWED" | "PROTOCOL_NOT_ALLOWED" | "URL_INVALID"
+export type ProxyFailureCode = "HOST_NOT_ALLOWED" | "PROTOCOL_NOT_ALLOWED" | "PORT_NOT_ALLOWED" | "URL_INVALID"
 	| "REDIRECT_TOO_MANY" | "REDIRECT_WITHOUT_LOCATION" | "REDIRECT_WITH_BODY" | "UPSTREAM_TIMEOUT" | "UPSTREAM_FAILED";
 
 export class ProxyError extends Error {

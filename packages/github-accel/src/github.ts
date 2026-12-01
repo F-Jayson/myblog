@@ -37,7 +37,7 @@ export type GithubResolved =
 	}
 	| { readonly kind: "invalid"; readonly error: string };
 
-export type UrlFailureCode = "HOST_NOT_ALLOWED" | "PROTOCOL_NOT_ALLOWED" | "URL_INVALID";
+export type UrlFailureCode = "HOST_NOT_ALLOWED" | "PROTOCOL_NOT_ALLOWED" | "PORT_NOT_ALLOWED" | "URL_INVALID";
 
 export type UrlCheck =
 	| { readonly ok: true; readonly url: string }
