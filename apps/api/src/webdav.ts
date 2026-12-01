@@ -31,7 +31,7 @@ import {
 } from "./driveStore.js";
 import { resolveClientIp } from "./clientIp.js";
 import { loginGate } from "./loginThrottle.js";
-import { verifyAdminCredentials, verifyCommentUserCredentials } from "./repository.js";
+import { getAdminPasswordState, getCommentPasswordState, verifyAdminCredentials, verifyCommentUserCredentials } from "./repository.js";
 
 export const DRIVE_DAV_MOUNT = "/dav";
 const AUTH_SUCCESS_TTL_MS = 5 * 60 * 1000;
@@ -45,7 +45,9 @@ type DrivePrincipal =
 
 type DriveRequest = Request & { driveOwner?: DriveOwner };
 
-type AuthCacheEntry = { principal: DrivePrincipal | null; expiresAt: number };
+type AuthCacheEntry = { principal: DrivePrincipal | null; passwordHash: string; expiresAt: number };
+
+const INLINE_WEBDAV_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
 
 const authCache = new Map<string, AuthCacheEntry>();
 
@@ -53,7 +55,27 @@ function authCacheKey(username: string, password: string) {
 	return createHash("sha256").update(`${username}\u0000${password}`).digest("hex");
 }
 
-function readCachedPrincipal(username: string, password: string) {
+function verifiedPasswordHash(record: object) {
+	const value = (record as { passwordHash?: unknown }).passwordHash;
+	return typeof value === "string" ? value : "";
+}
+
+export function webDavContentHeaders(mimeType: string, filename: string) {
+	const mime = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+	const inline = INLINE_WEBDAV_TYPES.has(mime);
+	return {
+		contentType: inline ? mimeType : "application/octet-stream",
+		disposition: inline
+			? contentDispositionAttachment(filename).replace(/^attachment/u, "inline")
+			: contentDispositionAttachment(filename),
+	};
+}
+
+export function webDavCacheStillValid(cachedHash: string, currentHash: string, isActive: boolean) {
+	return isActive && cachedHash.length > 0 && cachedHash === currentHash;
+}
+
+async function readCachedPrincipal(username: string, password: string) {
 	const key = authCacheKey(username, password);
 	const cached = authCache.get(key);
 	if (!cached) return undefined;
@@ -61,13 +83,23 @@ function readCachedPrincipal(username: string, password: string) {
 		authCache.delete(key);
 		return undefined;
 	}
+	// 失败缓存仍只活 30 秒，没有可对照的密码哈希。
+	if (!cached.principal) return cached.principal;
+	const state = cached.principal.kind === "admin"
+		? await getAdminPasswordState(cached.principal.username)
+		: await getCommentPasswordState(cached.principal.username);
+	if (!webDavCacheStillValid(cached.passwordHash, state?.passwordHash ?? "", state?.isActive ?? false)) {
+		authCache.delete(key);
+		return undefined;
+	}
 	return cached.principal;
 }
 
-function rememberPrincipal(username: string, password: string, principal: DrivePrincipal | null) {
+function rememberPrincipal(username: string, password: string, principal: DrivePrincipal | null, passwordHash = "") {
 	if (authCache.size > 500) authCache.clear();
 	authCache.set(authCacheKey(username, password), {
 		principal,
+		passwordHash: principal ? passwordHash : "",
 		expiresAt: Date.now() + (principal ? AUTH_SUCCESS_TTL_MS : AUTH_FAILURE_TTL_MS),
 	});
 }
@@ -110,7 +142,7 @@ async function authenticate(req: Request, res: Response, isUserWebDavEnabled: ()
 		return null;
 	}
 
-	const cached = readCachedPrincipal(username, password);
+	const cached = await readCachedPrincipal(username, password);
 	if (cached !== undefined) {
 		if (!cached) {
 			loginGate.fail("password", ip, username);
@@ -129,7 +161,7 @@ async function authenticate(req: Request, res: Response, isUserWebDavEnabled: ()
 	if (admin) {
 		loginGate.succeed("password", ip, username);
 		const principal: DrivePrincipal = { kind: "admin", id: admin.id, username: admin.username, displayName: admin.displayName };
-		rememberPrincipal(username, password, principal);
+		rememberPrincipal(username, password, principal, verifiedPasswordHash(admin));
 		return principal;
 	}
 	const user = await verifyCommentUserCredentials(username, password);
@@ -147,7 +179,7 @@ async function authenticate(req: Request, res: Response, isUserWebDavEnabled: ()
 			displayName: user.nickname || user.account,
 			storageLocation: user.storageLocation ?? null,
 		};
-		rememberPrincipal(username, password, principal);
+		rememberPrincipal(username, password, principal, verifiedPasswordHash(user));
 		return principal;
 	}
 	loginGate.fail("password", ip, username);
@@ -328,9 +360,12 @@ async function handleGet(req: Request, res: Response, owner: DriveOwner, path: s
 		}
 	}
 	res.status(status);
-	res.setHeader("Content-Type", handle.node.mimeType || "application/octet-stream");
+	const contentHeaders = webDavContentHeaders(handle.node.mimeType || "application/octet-stream", handle.node.name);
+	res.setHeader("Content-Type", contentHeaders.contentType);
 	res.setHeader("Content-Length", String(handle.stream ? size : Math.max(0, end - start + 1)));
-	res.setHeader("Content-Disposition", contentDispositionAttachment(handle.node.name).replace(/^attachment/u, "inline"));
+	res.setHeader("Content-Disposition", contentHeaders.disposition);
+	res.setHeader("X-Content-Type-Options", "nosniff");
+	res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
 	res.setHeader("Accept-Ranges", "bytes");
 	res.setHeader("ETag", driveEtagHeader(handle.node.etag));
 	res.setHeader("Last-Modified", nodeTimestamp(handle.node).toUTCString());

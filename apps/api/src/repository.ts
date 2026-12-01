@@ -776,8 +776,21 @@ export async function verifyCommentUserCredentials(accountOrEmail: string, passw
 		[login, login],
 	);
 	if (!row || !verifyCommentPassword(password, String(row.password_hash))) return null;
-	const user = mapCommentUser(row);
-	return { ...user, is_active: true, isActive: true };
+	const user = { ...mapCommentUser(row), is_active: true, isActive: true };
+	// 非枚举：只把本次校验读到的哈希交给调用方，登录接口的 JSON 不会带出。
+	Object.defineProperty(user, "passwordHash", { value: String(row.password_hash), enumerable: false });
+	return user;
+}
+
+export async function getCommentPasswordState(accountOrEmail: string): Promise<{ passwordHash: string; isActive: boolean } | null> {
+	const login = accountOrEmail.trim().toLowerCase();
+	if (!login) return null;
+	const [[row]] = await pool.query<RowDataPacket[]>(
+		"SELECT password_hash, is_active FROM comment_users WHERE (LOWER(account) = ? OR LOWER(email) = ?) LIMIT 1",
+		[login, login],
+	);
+	if (!row || row.password_hash == null) return null;
+	return { passwordHash: String(row.password_hash), isActive: Boolean(Number(row.is_active)) };
 }
 
 export async function authenticateCommentUser(accountOrEmail: string, password: string) {
@@ -2181,7 +2194,21 @@ export async function verifyAdminCredentials(username: string, password: string)
 	if (!login || !password) return null;
 	const [[row]] = await pool.query<RowDataPacket[]>("SELECT * FROM admin_users WHERE username = ? LIMIT 1", [login]);
 	if (!row || !Boolean(Number(row.is_active)) || !verifyAdminPassword(password, String(row.password_hash))) return null;
-	return mapAdminUser(row);
+	const user = mapAdminUser(row);
+	// 非枚举：只把本次校验读到的哈希交给调用方，避免序列化进接口响应。
+	Object.defineProperty(user, "passwordHash", { value: String(row.password_hash), enumerable: false });
+	return user;
+}
+
+export async function getAdminPasswordState(username: string): Promise<{ passwordHash: string; isActive: boolean } | null> {
+	const login = username.trim();
+	if (!login) return null;
+	const [[row]] = await pool.query<RowDataPacket[]>(
+		"SELECT password_hash, is_active FROM admin_users WHERE username = ? LIMIT 1",
+		[login],
+	);
+	if (!row || row.password_hash == null) return null;
+	return { passwordHash: String(row.password_hash), isActive: Boolean(Number(row.is_active)) };
 }
 
 export async function authenticateAdmin(username: string, password: string) {
