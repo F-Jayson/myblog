@@ -8,6 +8,10 @@ export interface AccelConfig {
 	readonly host: string;
 	readonly secret: string;
 	readonly allowPublic: boolean;
+	/** 为 true 时才读取 X-Forwarded-For。默认不信任转发头。 */
+	readonly trustProxy: boolean;
+	/** 仅内网调试：secret 为空时跳过签名校验。默认关闭。 */
+	readonly allowInsecureDebug: boolean;
 	readonly cacheDir: string;
 	readonly cacheMaxBytes: number;
 	readonly cacheTtlHours: number;
@@ -72,7 +76,9 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AccelConfig {
 		port: readInt(env, "ACCEL_PORT", DEFAULTS.port),
 		host: readString(env, "ACCEL_HOST", DEFAULTS.host) || DEFAULTS.host,
 		secret: readString(env, "ACCEL_SECRET"),
-		allowPublic: readBoolean(env, "ACCEL_ALLOW_PUBLIC", true),
+		allowPublic: readBoolean(env, "ACCEL_ALLOW_PUBLIC", false),
+		trustProxy: readBoolean(env, "ACCEL_TRUST_PROXY", false),
+		allowInsecureDebug: readBoolean(env, "ACCEL_ALLOW_INSECURE_DEBUG", false),
 		cacheDir: readString(env, "ACCEL_CACHE_DIR"),
 		cacheMaxBytes: readInt(env, "ACCEL_CACHE_MAX_BYTES", DEFAULTS.cacheMaxBytes),
 		cacheTtlHours: readInt(env, "ACCEL_CACHE_TTL_HOURS", DEFAULTS.cacheTtlHours),
@@ -95,8 +101,12 @@ export const config: AccelConfig = readConfig();
  */
 export function securityWarnings(cfg: AccelConfig): string[] {
 	const warnings: string[] = [];
-	if (cfg.secret === "" && !cfg.allowPublic) {
-		warnings.push("ACCEL_SECRET 为空：签名校验已放行（仅限内网调试）。公网部署必须配置与主站一致的 ACCEL_SECRET。");
+	if (cfg.secret === "") {
+		if (cfg.allowInsecureDebug) {
+			warnings.push("ACCEL_SECRET 为空：签名校验已放行，且 member 档位会被拒绝（仅限内网调试）。公网部署必须配置与主站一致的 ACCEL_SECRET。");
+		} else {
+			warnings.push("ACCEL_SECRET 为空：ticket 会被拒绝。仅内网调试可同时设置 ACCEL_ALLOW_INSECURE_DEBUG=true。");
+		}
 	}
 	if (cfg.secret !== "" && cfg.secret.length < 32) {
 		warnings.push("ACCEL_SECRET 少于 32 字符，建议与主站 GITHUB_ACCEL_SECRET 使用同一段至少 32 字符的随机串。");

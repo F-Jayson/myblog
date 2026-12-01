@@ -32,7 +32,7 @@ JSON   = { "u": string, "e": number, "k": "file" | "git", "t": "guest" | "member
 - `k`：`file`（下载）或 `git`（克隆）。
 - `t`：**速率档位**，`guest`（游客）或 `member`（登录用户）。档位在签发时确定并进入签名，客户端改不了——
   否则谁都能把自己伪装成会员。缺省（旧 ticket 没有 `t`）一律按 `guest` 处理。
-- HMAC-SHA256 的 message 就是 base64url(JSON) 这段字符串本身；密钥为 `ACCEL_SECRET`（两端相同，至少 32 字符）。
+- HMAC-SHA256 的 message 就是 base64url(JSON) 这段字符串本身；密钥为 `ACCEL_SECRET`（两端相同，至少 32 字符）。节点上该值为空时默认拒绝 ticket，不会跳过签名校验。仅内网调试可同时设置 `ACCEL_ALLOW_INSECURE_DEBUG=true`，此时才跳过签名，并且 member 档仍然拒绝。
 - 校验失败返回 `401`，响应体 `{ "error": "...", "code": "TICKET_INVALID" | "TICKET_EXPIRED" }`。
 - 主站与节点都用 `base64url` 无填充（`Buffer.toString("base64url")`）。
 - JSON 字段顺序固定为 `u`、`e`、`k`、`t`，否则同一密文签名不同。
@@ -87,7 +87,7 @@ ticket  = eyJ1IjoiL28vci5naXQiLCJlIjoxODAwMDAwMDAwLCJrIjoiZ2l0In0.e3b1ec8cf96bc2
 | `GET /api/health` | `{ ok, version, publicAllowed, guestBytesPerSecond, memberBytesPerSecond }`，无鉴权、无缓存；主站读它拿到两档速率并透传给前台 |
 | `GET /api/releases/:owner/:repo` | Release 列表，服务端调 `api.github.com`，内存缓存 10 分钟 |
 | `GET /download/<ticket>` | 签名下载，返回 `Content-Disposition: attachment` |
-| `GET /download?url=<encoded>` | 公开下载（`ACCEL_ALLOW_PUBLIC=true` 时），同样限流 |
+| `GET /download?url=<encoded>` | 公开下载。`ACCEL_ALLOW_PUBLIC` 默认 `false`，只有显式设为 `true` 才开放，同样限流 |
 | `HEAD /download`、`HEAD /download/<ticket>` | 只回头部，用于预检文件名与大小 |
 | `GET /git/:owner/:repo.git/info/refs?service=git-upload-pack` | git smart HTTP 广告 |
 | `POST /git/:owner/:repo.git/git-upload-pack` | git 拉取流（原样管道转发） |
@@ -95,7 +95,7 @@ ticket  = eyJ1IjoiL28vci5naXQiLCJlIjoxODAwMDAwMDAwLCJrIjoiZ2l0In0.e3b1ec8cf96bc2
 
 **只允许 `https` 且 host 属于白名单**：`github.com`、`api.github.com`、`codeload.github.com`、`raw.githubusercontent.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`。其余一律 400 `HOST_NOT_ALLOWED`。
 
-公开下载路径按 IP 限流：`ACCEL_RATE_PER_MINUTE`（默认 30）；全局并发 `ACCEL_MAX_CONCURRENCY`（默认 64）。超限返回 `429`（带 `Retry-After`）或 `503`。
+公开下载路径按 IP 限流：`ACCEL_RATE_PER_MINUTE`（默认 30）；全局并发 `ACCEL_MAX_CONCURRENCY`（默认 64）。超限返回 `429`（带 `Retry-After`）或 `503`。客户端 IP 默认是套接字地址；只有 `ACCEL_TRUST_PROXY=true` 时才读取 `X-Forwarded-For` 的最后一段。无 ticket 的 `/git/:owner/:repo.git/...` 同样默认关闭，要设 `ACCEL_ALLOW_PUBLIC=true` 才开放。
 
 **所有错误响应都带 `cache-control: no-store`**（401/403/404/405/429/5xx 一律如此）。节点常被 CDN 顶在前面，
 若一次 429 或一次过期 ticket 的 401 被边缘缓存住，接下来一段时间内所有用户都会拿到同一个错误页，
@@ -245,13 +245,16 @@ type GithubResolved =
 - 节点所在机器需要能顺畅访问 GitHub（境外或线路良好的机房最理想）。
 - `ACCEL_SECRET` 与主站 `GITHUB_ACCEL_SECRET` 必须相同；两个服务部署在不同机器时通过 `.env` 传递，不写进仓库。
 
-### 8.1 节点侧的三个限速变量
+### 8.1 节点侧的限速与访问开关
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `ACCEL_GUEST_BYTES_PER_SECOND` | `10485760`（10 MiB/s） | 游客档单连接速率，`0` = 不限速 |
 | `ACCEL_MEMBER_BYTES_PER_SECOND` | `104857600`（100 MiB/s） | 登录用户档单连接速率，`0` = 不限速 |
 | `ACCEL_GUEST_CONCURRENCY_PER_IP` | `1` | 游客每 IP 并发会话数；登录用户仍用 `ACCEL_CONCURRENCY_PER_IP`（默认 3） |
+| `ACCEL_ALLOW_PUBLIC` | `false` | 是否开放无 ticket 的下载与克隆。默认关闭 |
+| `ACCEL_TRUST_PROXY` | `false` | 为 `true` 时才把 `X-Forwarded-For` 的最后一段当作客户端 IP。默认不信任转发头 |
+| `ACCEL_ALLOW_INSECURE_DEBUG` | `false` | 仅当 `ACCEL_SECRET` 为空时跳过签名校验，member 档仍拒绝。默认关闭，不要在公网打开 |
 
 节点启动日志会打印一行档位摘要，`/api/health` 也会返回这两个速率，用来确认配置真的生效了。
 

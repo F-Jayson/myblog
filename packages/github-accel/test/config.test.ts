@@ -21,11 +21,17 @@ describe("环境变量解析", () => {
 	});
 
 	it("布尔只认约定取值", () => {
-		assert.equal(readConfig({}).allowPublic, true);
+		assert.equal(readConfig({}).allowPublic, false);
+		assert.equal(readConfig({}).trustProxy, false);
+		assert.equal(readConfig({ ACCEL_ALLOW_PUBLIC: "true" }).allowPublic, true);
+		assert.equal(readConfig({ ACCEL_TRUST_PROXY: "true" }).trustProxy, true);
+		assert.equal(readConfig({}).allowInsecureDebug, false);
+		assert.equal(readConfig({ ACCEL_ALLOW_INSECURE_DEBUG: "true" }).allowInsecureDebug, true);
 		assert.equal(readConfig({ ACCEL_ALLOW_PUBLIC: "false" }).allowPublic, false);
 		assert.equal(readConfig({ ACCEL_ALLOW_PUBLIC: "0" }).allowPublic, false);
 		assert.equal(readConfig({ ACCEL_ALLOW_PUBLIC: "yes" }).allowPublic, true);
-		assert.equal(readConfig({ ACCEL_ALLOW_PUBLIC: "" }).allowPublic, true);
+		// 空串回退默认值。公开访问默认关闭，所以空串也是 false。
+		assert.equal(readConfig({ ACCEL_ALLOW_PUBLIC: "" }).allowPublic, false);
 	});
 
 	it("限速三项：未配置时用默认档位（游客 10 MiB/s、登录 100 MiB/s、游客并发 1）", () => {
@@ -56,9 +62,20 @@ describe("环境变量解析", () => {
 });
 
 describe("安全告警", () => {
-	it("空 secret + 关闭公开访问时告警", () => {
-		const warnings = securityWarnings(readConfig({ ACCEL_ALLOW_PUBLIC: "false" }));
-		assert.equal(warnings.some((warning) => warning.includes("ACCEL_SECRET 为空")), true);
+	it("空 secret 且未打开调试时告警 ticket 会被拒绝", () => {
+		const warnings = securityWarnings(readConfig({}));
+		assert.equal(
+			warnings.some((warning) => warning === "ACCEL_SECRET 为空：ticket 会被拒绝。仅内网调试可同时设置 ACCEL_ALLOW_INSECURE_DEBUG=true。"),
+			true,
+		);
+	});
+
+	it("空 secret 且打开调试时保留签名放行警告", () => {
+		const warnings = securityWarnings(readConfig({ ACCEL_ALLOW_INSECURE_DEBUG: "true" }));
+		assert.equal(
+			warnings.some((warning) => warning.includes("签名校验已放行")),
+			true,
+		);
 	});
 
 	it("过短的 secret 告警", () => {

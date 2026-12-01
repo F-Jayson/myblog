@@ -63,6 +63,7 @@ export function verifyTicket(
 	expectedKind?: TicketKind,
 	secret: string = config.secret,
 	nowSeconds: number = Math.floor(Date.now() / 1000),
+	allowInsecureDebug = false,
 ): TicketVerification {
 	if (ticket === undefined || ticket === null || ticket === "") return fail("TICKET_INVALID", "缺少 ticket");
 	const dot = ticket.lastIndexOf(".");
@@ -73,8 +74,20 @@ export function verifyTicket(
 		return fail("TICKET_INVALID", "ticket 格式不正确");
 	}
 
-	// secret 为空表示调试模式：签名校验放行（启动时已打印告警），但过期时间与类型仍然校验。
-	if (secret !== "") {
+	// secret 为空时默认拒绝。只有显式打开 allowInsecureDebug 才跳过签名，
+	// 供内网调试使用。调试模式下任何人都能伪造 payload，因此必须把 member 档位拒掉。
+	if (secret === "") {
+		if (!allowInsecureDebug) return fail("TICKET_INVALID", "未配置 ACCEL_SECRET，拒绝未签名 ticket");
+		let tierRecord: unknown;
+		try {
+			tierRecord = (JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Record<string, unknown> | null)?.t;
+		} catch {
+			tierRecord = undefined;
+		}
+		if (normalizeTier(tierRecord) === "member") {
+			return fail("TICKET_INVALID", "未配置 ACCEL_SECRET 时不允许 member 档位 ticket");
+		}
+	} else {
 		const expected = sign(payload, secret);
 		if (!timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(signature, "utf8"))) {
 			return fail("TICKET_INVALID", "ticket 签名校验失败（两端 ACCEL_SECRET 是否一致？）");

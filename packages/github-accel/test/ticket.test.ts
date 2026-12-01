@@ -163,9 +163,26 @@ describe("ticket：校验", () => {
 		}
 	});
 
-	it("secret 为空时不校验签名（调试模式）但仍校验过期", () => {
+	it("空 secret 默认拒绝 ticket", () => {
+		const ticket = VECTOR_FILE_GUEST;
+		const now = 1_700_000_000;
+		const result = verifyTicket(ticket, "file", "", now, false);
+		assert.equal(result.ok, false);
+		if (!result.ok) assert.equal(result.code, "TICKET_INVALID");
+	});
+
+	it("空 secret 仅在 allowInsecureDebug 时跳过签名，并仍校验过期", () => {
 		const ticket = createTicket({ u: "/o/r.git", e: 1_800_000_000, k: "git" }, "");
-		assert.equal(verifyTicket(ticket, "git", "", 1_700_000_000).ok, true);
-		assert.equal(verifyTicket(ticket, "git", "", 1_900_000_000).ok, false);
+		const now = 1_700_000_000;
+		assert.equal(verifyTicket(ticket, "git", "", now, false).ok, false);
+		assert.equal(verifyTicket(ticket, "git", "", now, true).ok, true);
+		assert.equal(verifyTicket(ticket, "git", "", 1_900_000_000, true).ok, false);
+	});
+
+	it("空 secret 且 allowInsecureDebug 时仍拒绝 member 档", () => {
+		const ticket = createTicket({ u: FILE_URL, e: EXPIRES, k: "file", t: "member" }, "");
+		const result = verifyTicket(ticket, "file", "", 1_700_000_000, true);
+		assert.equal(result.ok, false);
+		if (!result.ok) assert.equal(result.code, "TICKET_INVALID");
 	});
 });

@@ -115,15 +115,13 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
 }
 
 /**
- * 取 X-Forwarded-For 的最后一个地址：nginx 的 $proxy_add_x_forwarded_for 会把真实客户端
- * 追加在末尾，前面几段是客户端自己可以伪造的内容。
+ * 默认只信套接字地址。trustProxy 打开后才取 X-Forwarded-For 的最后一段：
+ * nginx 的 $proxy_add_x_forwarded_for 会把真实客户端追加在末尾，前面几段客户端可以伪造。
  */
-function clientIp(req: IncomingMessage): string {
-	const forwarded = req.headers["x-forwarded-for"];
-	const raw = Array.isArray(forwarded) ? forwarded[forwarded.length - 1] : forwarded;
-	if (raw !== undefined && raw !== "") {
-		const parts = raw.split(",");
-		const last = parts[parts.length - 1]?.trim();
+function clientIp(req: IncomingMessage, trustProxy: boolean): string {
+	if (trustProxy) {
+		const forwarded = headerValue(req, "x-forwarded-for");
+		const last = forwarded?.split(",").map((part) => part.trim()).filter(Boolean).at(-1);
 		if (last) return last;
 	}
 	return req.socket.remoteAddress ?? "unknown";
@@ -168,8 +166,8 @@ function acquireLease(ctx: AppContext, req: IncomingMessage, res: ServerResponse
 	// 游客把每 IP 并发收窄到配置值（默认 1）：单连接限速之下再多开连接也刷不回带宽。
 	// 登录用户不传，沿用 ACCEL_CONCURRENCY_PER_IP，游客的收窄不会影响他们。
 	const lease = tier === "guest"
-		? ctx.guard.acquire(clientIp(req), ctx.now(), { concurrencyPerIp: ctx.cfg.guestConcurrencyPerIp })
-		: ctx.guard.acquire(clientIp(req), ctx.now());
+		? ctx.guard.acquire(clientIp(req, ctx.cfg.trustProxy), ctx.now(), { concurrencyPerIp: ctx.cfg.guestConcurrencyPerIp })
+		: ctx.guard.acquire(clientIp(req, ctx.cfg.trustProxy), ctx.now());
 	if (!lease.ok) {
 		const status = lease.reason === "GLOBAL_CONCURRENCY_LIMITED" ? 503 : 429;
 		const messages: Record<string, string> = {
@@ -220,7 +218,7 @@ function resolveDownloadTarget(cfg: AccelConfig, url: URL): DownloadTargetResult
 	if (ticket === null || ticket === "") {
 		return { ok: false, status: 400, code: "TICKET_INVALID", error: "下载链接缺少 ticket" };
 	}
-	const verification = verifyTicket(ticket, "file", cfg.secret, Math.floor(Date.now() / 1000));
+	const verification = verifyTicket(ticket, "file", cfg.secret, Math.floor(Date.now() / 1000), cfg.allowInsecureDebug);
 	if (!verification.ok) return { ok: false, status: 401, code: verification.code, error: verification.error };
 	// ticket 里的 u 也要过白名单：签名只证明"来自主站"，不证明目标域名安全。
 	const check = checkAllowedUrl(verification.payload.u);
@@ -464,7 +462,7 @@ async function handleGit(req: IncomingMessage, res: ServerResponse, url: URL, ct
 		return;
 	}
 	if (TICKET_SHAPE.test(first)) {
-		const verification = verifyTicket(first, "git", ctx.cfg.secret, Math.floor(ctx.now() / 1000));
+		const verification = verifyTicket(first, "git", ctx.cfg.secret, Math.floor(ctx.now() / 1000), ctx.cfg.allowInsecureDebug);
 		if (!verification.ok) {
 			respondError(res, 401, verification.code, verification.error);
 			return;

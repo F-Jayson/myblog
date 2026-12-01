@@ -129,7 +129,7 @@ describe("基础路由", () => {
 			assert.deepEqual(await response.json(), {
 				ok: true,
 				version: VERSION,
-				publicAllowed: true,
+				publicAllowed: false,
 				guestBytesPerSecond: 10_485_760,
 				memberBytesPerSecond: 104_857_600,
 			});
@@ -204,7 +204,7 @@ describe("/download 鉴权", () => {
 			assert.equal(response.status, 400);
 			const payload = (await response.json()) as { code: string };
 			assert.equal(payload.code, "HOST_NOT_ALLOWED");
-		});
+		}, { ACCEL_ALLOW_PUBLIC: "true" });
 	});
 
 	it("畸形 ticket 401 TICKET_INVALID", async () => {
@@ -263,7 +263,7 @@ describe("git 智能协议", () => {
 			assert.equal(response.status, 200);
 			assert.equal(await response.text(), "# service=git-upload-pack\n");
 			assert.equal(response.headers.get("content-type"), "application/x-git-upload-pack-advertisement");
-		}, {}, { fetcher });
+		}, { ACCEL_ALLOW_PUBLIC: "true" }, { fetcher });
 		assert.deepEqual(requested, ["https://github.com/o/r.git/info/refs?service=git-upload-pack"]);
 	});
 
@@ -281,7 +281,7 @@ describe("git 智能协议", () => {
 			});
 			assert.equal(response.status, 200);
 			assert.equal(await response.text(), "PACK");
-		}, {}, { fetcher });
+		}, { ACCEL_ALLOW_PUBLIC: "true" }, { fetcher });
 		assert.deepEqual(requested, [{ url: "https://github.com/o/r.git/git-upload-pack", method: "POST" }]);
 	});
 
@@ -372,7 +372,32 @@ describe("/download 流式转发与磁盘缓存", () => {
 			const response = await fetch(app.base + "/download?url=" + encodeURIComponent(DOWNLOAD_URL));
 			assert.equal(response.status, 404);
 			assert.equal(await response.text(), "not found");
-		}, {}, { fetcher });
+		}, { ACCEL_ALLOW_PUBLIC: "true" }, { fetcher });
+	});
+
+	it("默认忽略 X-Forwarded-For，同一套接字地址共用限流桶", async () => {
+		await withApp(async (app) => {
+			const target = "/download?url=" + encodeURIComponent(DOWNLOAD_URL);
+			const first = await fetch(app.base + target, { headers: { "x-forwarded-for": "1.1.1.1" } });
+			assert.equal(first.status, 200);
+			await first.text();
+			const second = await fetch(app.base + target, { headers: { "x-forwarded-for": "2.2.2.2" } });
+			assert.equal(second.status, 429);
+		}, { ACCEL_RATE_PER_MINUTE: "1", ACCEL_ALLOW_PUBLIC: "true" }, { fetcher: bodyFetcher("ok") });
+	});
+
+	it("ACCEL_TRUST_PROXY 时用 X-Forwarded-For 的最后一段限流", async () => {
+		await withApp(async (app) => {
+			const target = "/download?url=" + encodeURIComponent(DOWNLOAD_URL);
+			const first = await fetch(app.base + target, { headers: { "x-forwarded-for": "9.9.9.9, 1.1.1.1" } });
+			assert.equal(first.status, 200);
+			await first.text();
+			const other = await fetch(app.base + target, { headers: { "x-forwarded-for": "8.8.8.8, 2.2.2.2" } });
+			assert.equal(other.status, 200);
+			await other.text();
+			const again = await fetch(app.base + target, { headers: { "x-forwarded-for": "7.7.7.7, 1.1.1.1" } });
+			assert.equal(again.status, 429);
+		}, { ACCEL_RATE_PER_MINUTE: "1", ACCEL_ALLOW_PUBLIC: "true", ACCEL_TRUST_PROXY: "true" }, { fetcher: bodyFetcher("ok") });
 	});
 
 	it("每 IP 每分钟超限返回 429 + Retry-After", async () => {
@@ -388,7 +413,7 @@ describe("/download 流式转发与磁盘缓存", () => {
 			assert.equal(second.headers.get("cache-control"), "no-store");
 			const payload = (await second.json()) as { code: string };
 			assert.equal(payload.code, "RATE_LIMITED");
-		}, { ACCEL_RATE_PER_MINUTE: "1" }, { fetcher: bodyFetcher("ok") });
+		}, { ACCEL_RATE_PER_MINUTE: "1", ACCEL_ALLOW_PUBLIC: "true" }, { fetcher: bodyFetcher("ok") });
 	});
 });
 
@@ -400,7 +425,7 @@ describe("分档限速", () => {
 			assert.equal(response.headers.get("x-accel-tier"), "guest");
 			assert.equal(response.headers.get("x-accel-rate"), "10485760");
 			assert.equal(await response.text(), "ok");
-		}, {}, { fetcher: bodyFetcher("ok") });
+		}, { ACCEL_ALLOW_PUBLIC: "true" }, { fetcher: bodyFetcher("ok") });
 	});
 
 	it("速率配 0 时游客档头里报 0（不限速），档位仍是 guest", async () => {
@@ -409,7 +434,7 @@ describe("分档限速", () => {
 			assert.equal(response.headers.get("x-accel-tier"), "guest");
 			assert.equal(response.headers.get("x-accel-rate"), "0");
 			assert.equal(await response.text(), "ok");
-		}, { ACCEL_GUEST_BYTES_PER_SECOND: "0" }, { fetcher: bodyFetcher("ok") });
+		}, { ACCEL_GUEST_BYTES_PER_SECOND: "0", ACCEL_ALLOW_PUBLIC: "true" }, { fetcher: bodyFetcher("ok") });
 	});
 
 	it("ticket 的 t 决定档位：member 报登录档速率", async () => {

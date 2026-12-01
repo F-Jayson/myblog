@@ -15,7 +15,7 @@ cd packages/github-accel
 pnpm install          # 已在 monorepo 里装过可跳过
 pnpm type-check       # tsc 检查 src 与 test（strict）
 pnpm build            # 产出 dist/
-pnpm test             # node:test + tsx，120 个用例，不联网
+pnpm test             # node:test + tsx，125 个用例，不联网
 
 ACCEL_SECRET=test-secret-0123456789abcdef0123456789 ACCEL_CACHE_DIR= pnpm start
 curl -s http://127.0.0.1:8787/api/health
@@ -28,8 +28,10 @@ curl -s http://127.0.0.1:8787/api/health
 | --- | --- | --- |
 | `ACCEL_PORT` | `8787` | 监听端口 |
 | `ACCEL_HOST` | `0.0.0.0` | 监听地址，容器内必须是 0.0.0.0 |
-| `ACCEL_SECRET` | 空 | **必须与主站 `GITHUB_ACCEL_SECRET` 相同**；为空时放行签名校验（仅限内网调试） |
-| `ACCEL_ALLOW_PUBLIC` | `true` | 是否开放无 ticket 的 `/download?url=` 与公开 clone；生产建议 `false` |
+| `ACCEL_SECRET` | 空 | **必须与主站 `GITHUB_ACCEL_SECRET` 相同**。为空时 ticket 会被拒绝；仅内网调试可同时设置 `ACCEL_ALLOW_INSECURE_DEBUG=true`（此时才跳过签名校验，member 档仍拒绝） |
+| `ACCEL_ALLOW_PUBLIC` | `false` | 是否开放无 ticket 的 `/download?url=` 与公开 clone。默认关闭 |
+| `ACCEL_TRUST_PROXY` | `false` | 为 `true` 时才用 `X-Forwarded-For` 的最后一段作为客户端 IP。默认不信任转发头 |
+| `ACCEL_ALLOW_INSECURE_DEBUG` | `false` | 仅当 `ACCEL_SECRET` 为空时跳过签名校验。默认关闭，不要在公网打开 |
 | `ACCEL_CACHE_DIR` | 空 | 磁盘缓存目录；**为空表示不缓存**，纯流式 |
 | `ACCEL_CACHE_MAX_BYTES` | `21474836480`（20 GiB） | 缓存总量上限，超出按最后访问时间淘汰 |
 | `ACCEL_CACHE_TTL_HOURS` | `168`（7 天） | 缓存条目存活时间 |
@@ -167,8 +169,7 @@ gzip off;
 proxy_http_version 1.1;
 ```
 
-节点用 `X-Forwarded-For` 的**最后一段**做限流：Nginx 的 `$proxy_add_x_forwarded_for`
-会把真实地址追加在末尾，而前面几段客户端可以随便伪造。
+默认不读取 `X-Forwarded-For`，限流按套接字地址计算。只有 `ACCEL_TRUST_PROXY=true` 时，节点才用该头的**最后一段**做限流：Nginx 的 `$proxy_add_x_forwarded_for` 会把真实地址追加在末尾，而前面几段客户端可以随便伪造。本仓库的 `nginx.conf` 会追加这段地址；节点放在该反代后面时要显式打开 `ACCEL_TRUST_PROXY`。
 
 ## 排错
 
