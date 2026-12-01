@@ -433,6 +433,7 @@ export type SiteData = {
 	announcement?: {
 		content: string;
 		updatedAt: string;
+		historyId?: number | null;
 		displayItems?: Array<{
 			id: number;
 			content: string;
