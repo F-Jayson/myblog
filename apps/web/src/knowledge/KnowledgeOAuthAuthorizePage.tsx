@@ -23,10 +23,6 @@ const SCOPES_CONFIG = [
 	{ id: "kb:write", label: "编辑文档 (写入)", desc: "创建文档、编辑 Markdown、版本恢复、目录整理", sensitive: false, default: false },
 	{ id: "kb:comment", label: "工作评论", desc: "发表内部讨论或公开评论、标记已解决", sensitive: false, default: false },
 	{ id: "kb:attachments", label: "上传附件", desc: "上传图片或相关附件绑定到文档", sensitive: false, default: false },
-	{ id: "kb:publish", label: "公开发布快照 (敏感)", desc: "将文档版本发布到互联网公开只读通道或撤回", sensitive: true, default: false },
-	{ id: "kb:share", label: "管理协作者与分享 (敏感)", desc: "添加/移除协作者、配置单篇受限名单与分享链接", sensitive: true, default: false },
-	{ id: "kb:delete", label: "回收站删除 (敏感)", desc: "将文档移入回收站或从回收站恢复", sensitive: true, default: false },
-	{ id: "kb:export", label: "批量导出", desc: "导出已授权文档的 Markdown 原文", sensitive: false, default: false },
 ];
 
 // [405] redirect_uri 完全来自 URL 查询参数，new URL() 可能在渲染期抛 TypeError 打挂整页
@@ -58,10 +54,10 @@ export default function KnowledgeOAuthAuthorizePage() {
 	const [submitting, setSubmitting] = useState(false);
 	const [submitError, setSubmitError] = useState<string | null>(null);
 
-	// 初始化请求的 Scope (过滤敏感 scope，默认不勾选敏感)
+	// 只预选这次远程授权真正会签发的 scope；敏感项不在列表里，也不能被 URL 悄悄带上
 	useEffect(() => {
 		const reqScopes = requestedScopeStr.split(/\s+/).filter(Boolean);
-		const initial = reqScopes.filter((s) => !SCOPES_CONFIG.find((c) => c.id === s)?.sensitive);
+		const initial = reqScopes.filter((s) => SCOPES_CONFIG.some((c) => c.id === s));
 		setSelectedScopes(initial.length > 0 ? initial : ["kb:read"]);
 	}, [requestedScopeStr]);
 
@@ -313,6 +309,9 @@ export default function KnowledgeOAuthAuthorizePage() {
 									);
 								})}
 							</div>
+							<p style={{ margin: "12px 0 0", fontSize: "0.82rem", color: "var(--text-secondary, #64748b)", lineHeight: 1.5 }}>
+								发布、分享、删除和导出不会通过这次远程授权发放，需要在知识库页面里单独操作。
+							</p>
 						</div>
 
 						{submitError && (

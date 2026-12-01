@@ -112,6 +112,17 @@ const OAUTH_GRANTABLE_SCOPES: readonly string[] = ALL_KB_SCOPES.filter(
 	(scope) => !(SENSITIVE_KB_SCOPES as readonly string[]).includes(scope),
 );
 
+/** 同意页能勾选、授权码会写入的 scope。敏感项直接丢掉，不认识的项单独返回。 */
+export function filterOauthGrantableScopes(requested: readonly string[]) {
+	const unknown = requested.filter((scope) => !(ALL_KB_SCOPES as readonly string[]).includes(scope));
+	const granted = requested.filter(
+		(scope): scope is KbScope =>
+			(ALL_KB_SCOPES as readonly string[]).includes(scope) &&
+			!(SENSITIVE_KB_SCOPES as readonly string[]).includes(scope),
+	);
+	return { unknown, granted };
+}
+
 // =============================================================================
 // 1. RFC 8414 授权服务器元数据发现
 // =============================================================================
@@ -286,18 +297,15 @@ remoteOAuthRoutes.post("/consent", async (req: Request, res: Response, next: Nex
 		//    不授予，属于「授权服务器缩减授权范围」；RFC 6749 §3.3 允许，前提是令牌响应里
 		//    回带最终的 scope —— exchangeAuthorizationCode / rotateRefreshToken 都做了。
 		const requestedScopes = body.scopes ?? [...DEFAULT_KB_SCOPES];
-		const unknownScopes = requestedScopes.filter((s) => !(ALL_KB_SCOPES as readonly string[]).includes(s));
-		if (unknownScopes.length > 0) {
+		const { unknown, granted } = filterOauthGrantableScopes(requestedScopes);
+		if (unknown.length > 0) {
 			res.status(400).json({
 				error: "invalid_scope",
-				error_description: `不支持的 scope: ${unknownScopes.join(", ")}`,
+				error_description: `不支持的 scope: ${unknown.join(", ")}`,
 			});
 			return;
 		}
-		const validScopes = requestedScopes.filter(
-			(s): s is KbScope => !(SENSITIVE_KB_SCOPES as readonly string[]).includes(s),
-		);
-		if (validScopes.length === 0) {
+		if (granted.length === 0) {
 			res.status(400).json({
 				error: "invalid_scope",
 				error_description: "至少需要授予一项可经 OAuth 申请的操作权限（如 kb:read）",
@@ -327,7 +335,7 @@ remoteOAuthRoutes.post("/consent", async (req: Request, res: Response, next: Nex
 			redirectUri: body.redirect_uri,
 			codeChallenge: body.code_challenge,
 			codeChallengeMethod: body.code_challenge_method,
-			scopes: validScopes,
+			scopes: granted,
 			allowedLibraryIds: body.allowed_library_ids,
 		});
 
