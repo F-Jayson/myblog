@@ -363,3 +363,27 @@ kbAgentRoutes.delete("/connections", async (req: Request, res: Response, next: N
 		next(error);
 	}
 });
+
+/**
+ * 10. AI 客户端撤销自己的授权（断开连接）
+ * POST /api/kb-agent/connections/revoke-self
+ *
+ * MCP 走的是设备授权（RFC 8628），不会在 kb_oauth_clients 里留下记录，
+ * 所以客户端断开时打 /oauth/revoke 必然 400/401（那里要求 client_id 并做客户端认证）。
+ * 这里只允许凭 Bearer 令牌撤销它自己那一条授权，不能传 id，也就没有越权面。
+ */
+kbAgentRoutes.post("/connections/revoke-self", async (req: Request, res: Response, next: NextFunction) => {
+	try {
+		const agentReq = req as KbAgentRequest;
+		const grant = agentReq.kbGrant;
+		if (!grant) {
+			res.status(401).json({ error: "UNAUTHORIZED", message: "未提供有效的普通用户 MCP 令牌" });
+			return;
+		}
+
+		const revoked = await revokeKbUserGrant(grant.userId, grant.id);
+		res.json({ success: true, revoked, message: revoked ? "已撤销当前 AI 客户端授权" : "该授权已被撤销" });
+	} catch (error) {
+		next(error);
+	}
+});

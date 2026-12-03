@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { pool } from "./repository.js";
 import { ALL_KB_SCOPES, KbAgentError } from "./agentStore.js";
@@ -46,7 +46,14 @@ function parseStoredNumberList(value: unknown): number[] {
 		.filter((item) => Number.isInteger(item) && item > 0);
 }
 
+/**
+ * PKCE S256 的 code_challenge 长度下限：S256 输出是 43 个 base64url 字符，
+ * 这里校验 authorize 阶段与签发阶段用同一常量，避免两处阈值漂移。
+ */
 export const PKCE_MIN_CHALLENGE_LENGTH = 40;
+
+// refresh_token 家族的绝对有效期：轮换不延长，到点必须重新授权
+const REFRESH_FAMILY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface OAuthClient {
 	clientId: string;
@@ -156,18 +163,35 @@ export async function getOAuthClientSecretHash(clientId: string): Promise<string
 /**
  * 3. 严格比对 redirect_uri
  */
+// 查询参数按 key=value 排序后比较：参数顺序不同不算不一致，但参数集合必须相同。
+function sameRedirectQuery(a: URL, b: URL): boolean {
+	const normalize = (url: URL) =>
+		[...url.searchParams.entries()]
+			.map(([key, value]) => `${key}=${value}`)
+			.sort()
+			.join("&");
+	return normalize(a) === normalize(b);
+}
+
 export function validateRedirectUri(client: OAuthClient, redirectUri: string): boolean {
 	if (!redirectUri) return false;
 	try {
 		const targetUrl = new URL(redirectUri);
 		return client.redirectUris.some((allowed) => {
 			const allowedUrl = new URL(allowed);
-			// localhost 允许动态端口测试
+			// 回环回调：RFC 8252 §7.3 / §8.4 要求除端口外全部精确匹配 —— 客户端每次授权
+			// 临时监听一个空闲端口，所以端口必须放开；反过来 host 不能再放宽：
+			// localhost 与 127.0.0.1 各自独立匹配，不做互认，否则「注册 127.0.0.1 的回调」
+			// 会被 localhost 命中，等同于把严格比对削弱成同机任意主机名。
 			if (
 				(targetUrl.hostname === "localhost" || targetUrl.hostname === "127.0.0.1") &&
-				(allowedUrl.hostname === "localhost" || allowedUrl.hostname === "127.0.0.1")
+				targetUrl.hostname === allowedUrl.hostname
 			) {
-				return targetUrl.protocol === allowedUrl.protocol && targetUrl.pathname === allowedUrl.pathname;
+				return (
+					targetUrl.protocol === allowedUrl.protocol &&
+					targetUrl.pathname === allowedUrl.pathname &&
+					sameRedirectQuery(targetUrl, allowedUrl)
+				);
 			}
 			return allowed === redirectUri;
 		});
@@ -228,7 +252,10 @@ export async function createAuthorizationCode(params: {
  */
 export function verifyPkce(codeVerifier: string, codeChallenge: string): boolean {
 	const calculatedChallenge = base64url(createHash("sha256").update(codeVerifier).digest());
-	return calculatedChallenge === codeChallenge;
+	// 常量时间比较：避免按字节提前返回泄露 challenge 前缀
+	const a = Buffer.from(calculatedChallenge);
+	const b = Buffer.from(codeChallenge);
+	return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /**
@@ -242,6 +269,8 @@ export async function exchangeAuthorizationCode(params: {
 }): Promise<OAuthTokenResponse> {
 	const codeHash = sha256(params.code.trim());
 	const conn = await pool.getConnection();
+	// 记录事务是否已 commit：commit 之后业务性抛错时不能再回滚
+	let committed = false;
 
 	try {
 		await conn.beginTransaction();
@@ -317,6 +346,7 @@ export async function exchangeAuthorizationCode(params: {
 		);
 
 		await conn.commit();
+		committed = true;
 
 		return {
 			access_token: plainAccessToken,
@@ -326,8 +356,12 @@ export async function exchangeAuthorizationCode(params: {
 			scope: scopes.join(" "),
 		};
 	} catch (error) {
-		// 事务只有在真正开启后才需要回滚；commit 之后的业务性失败再回滚反而会误伤
-		await conn.rollback();
+		// commit 后抛出的业务性失败（如重放检测）不需要再回滚：
+		// 事务已结束，再发 ROLLBACK 会变成空操作，而 rollback 自身抛错时
+		// 会把这个 KbAgentError 覆盖成底层驱动错误，导致 400 变 500。
+		if (!committed) {
+			await conn.rollback().catch(() => undefined);
+		}
 		throw error;
 	} finally {
 		conn.release();
@@ -343,6 +377,8 @@ export async function rotateRefreshToken(params: {
 }): Promise<OAuthTokenResponse> {
 	const rtHash = sha256(params.refreshToken.trim());
 	const conn = await pool.getConnection();
+	// 记录事务是否已 commit：重放检测分支是 commit 后再抛业务错误
+	let committed = false;
 
 	try {
 		await conn.beginTransaction();
@@ -379,6 +415,7 @@ export async function rotateRefreshToken(params: {
 				[rtRow.grant_id],
 			);
 			await conn.commit();
+			committed = true;
 			throw new KbAgentError("invalid_grant", "检测到 Refresh Token 异常重用，为保障账号安全已撤销该连接家族全部授权", 400);
 		}
 
@@ -407,14 +444,16 @@ export async function rotateRefreshToken(params: {
 		);
 
 		// 签发新的轮转 Refresh Token（相同 familyId）：
-		// 过期时间取「原 token 剩余有效期 + 30 天」与「原到期时间」的较大者不再顺延——
-		// 直接 DATE_ADD(NOW(), 30 DAY) 会让活跃客户端永久续期
+		// 设计意图是「refresh 家族绝对有效期固定 30 天」——轮换只换发新的 access_token，
+		// 不延长 refresh_token 的寿命。因此这里取 min(原到期时间, now+30d)：
+		// 原 token 本就是 30 天内签发的，结果恒等于原到期时间，家族到点整体失效，
+		// 活跃客户端也必须在首次授权满 30 天后重新授权（避免令牌泄漏后无限续期）。
 		const newRefreshToken = `kbrt_${randomBytes(32).toString("hex")}`;
 		const newRtHash = sha256(newRefreshToken);
 		const originalExpiryMs = new Date(rtRow.expires_at).getTime();
 		const refreshedExpiry = Math.min(
 			originalExpiryMs,
-			Date.now() + 30 * 24 * 60 * 60 * 1000,
+			Date.now() + REFRESH_FAMILY_TTL_MS,
 		);
 
 		await conn.execute(
@@ -425,6 +464,7 @@ export async function rotateRefreshToken(params: {
 		);
 
 		await conn.commit();
+		committed = true;
 
 		const scopes: string[] = parseStoredJsonList(grant.scopes);
 
@@ -433,11 +473,14 @@ export async function rotateRefreshToken(params: {
 			token_type: "Bearer",
 			expires_in: 600,
 			refresh_token: newRefreshToken,
-			scope: Array.isArray(scopes) ? scopes.join(" ") : "",
+			scope: scopes.join(" "),
 		};
 	} catch (error) {
-		// commit 后抛出的业务性失败（如重放检测）不需要再回滚
-		await conn.rollback();
+		// 同 exchangeAuthorizationCode：commit 后的业务性失败（重放检测）不再回滚；
+		// rollback 自身失败也不能覆盖原始的 KbAgentError（否则 400 被吞成 500）。
+		if (!committed) {
+			await conn.rollback().catch(() => undefined);
+		}
 		throw error;
 	} finally {
 		conn.release();
@@ -451,64 +494,82 @@ export async function revokeOAuthToken(token: string, clientId?: string): Promis
 	if (!token || !token.trim()) return false;
 	const tokenHash = sha256(token.trim());
 
-	// RFC 7009：先确认 token 属于请求方客户端，再执行吊销，避免跨客户端吊销。
-	const [ownedGrantRows] = await pool.query<RowDataPacket[]>(
-		`SELECT g.id, (
-			SELECT rt.client_id FROM kb_oauth_refresh_tokens rt WHERE rt.grant_id = g.id LIMIT 1
-		 ) AS client_id
-		 FROM kb_user_grants g WHERE g.token_hash = ? AND g.revoked_at IS NULL`,
-		[tokenHash],
-	);
-	if (ownedGrantRows.length > 0 && clientId) {
-		const ownerClientId = String(ownedGrantRows[0].client_id ?? "");
-		if (ownerClientId && ownerClientId !== clientId) return false;
-	}
+	// 吊销必须是一个原子操作：先撤 grant 再撤 refresh 家族，若中间失败，
+	// refresh_token 仍能轮换出新的 grant，撤销等于没生效；而下次调用又被
+	// `revoked_at IS NULL` 过滤掉该 grant，无法补偿。
+	const conn = await pool.getConnection();
+	try {
+		await conn.beginTransaction();
 
-	// 撤销 access_token 命中的 grant 后必须级联吊销其 refresh 家族：
-	// 只撤 grant 的话 refresh_token 仍能轮换出新 grant，撤销等于没生效
-	const [grantRes] = await pool.execute<ResultSetHeader>(
-		`UPDATE kb_user_grants SET revoked_at = NOW() WHERE token_hash = ? AND revoked_at IS NULL`,
-		[tokenHash],
-	);
-
-	if (grantRes.affectedRows > 0) {
-		const [familyRows] = await pool.query<RowDataPacket[]>(
-			`SELECT DISTINCT family_id FROM kb_oauth_refresh_tokens WHERE grant_id = (
-				SELECT id FROM kb_user_grants WHERE token_hash = ?
-			)`,
+		// RFC 7009：先确认 token 属于请求方客户端，再执行吊销，避免跨客户端吊销。
+		const [ownedGrantRows] = await conn.query<RowDataPacket[]>(
+			`SELECT g.id, (
+				SELECT rt.client_id FROM kb_oauth_refresh_tokens rt WHERE rt.grant_id = g.id LIMIT 1
+			 ) AS client_id
+			 FROM kb_user_grants g WHERE g.token_hash = ? AND g.revoked_at IS NULL`,
 			[tokenHash],
 		);
-		for (const row of familyRows) {
-			await pool.execute(
-				`UPDATE kb_oauth_refresh_tokens SET revoked_at = NOW() WHERE family_id = ? AND revoked_at IS NULL`,
-				[row.family_id],
-			);
+		if (ownedGrantRows.length > 0 && clientId) {
+			const ownerClientId = String(ownedGrantRows[0].client_id ?? "");
+			// 归属无法确定时默认拒绝：kb_oauth_refresh_tokens.client_id 是 NOT NULL，
+			// 取到空串只可能来自「该 grant 没有 refresh 记录」，而 OAuth 颁发的 grant 必然
+			// 与 refresh 记录同事务写入 —— 此时 `ownerClientId &&` 会静默放行，
+			// 等于任何已注册客户端都能吊销他人授权。
+			if (ownerClientId !== clientId) {
+				await conn.rollback();
+				return false;
+			}
 		}
-		return true;
-	}
 
-	// 再尝试按 refresh_token 撤销
-	const [rtRows] = await pool.query<RowDataPacket[]>(
-		`SELECT family_id, grant_id, client_id FROM kb_oauth_refresh_tokens WHERE token_hash = ?`,
-		[tokenHash],
-	);
+		const [grantRes] = await conn.execute<ResultSetHeader>(
+			`UPDATE kb_user_grants SET revoked_at = NOW() WHERE token_hash = ? AND revoked_at IS NULL`,
+			[tokenHash],
+		);
 
-	if (rtRows.length > 0 && clientId && String(rtRows[0].client_id ?? "") && String(rtRows[0].client_id) !== clientId) {
+		if (grantRes.affectedRows > 0) {
+			// 级联吊销该 grant 关联的全部 refresh 家族
+			await conn.execute(
+				`UPDATE kb_oauth_refresh_tokens rt
+				 JOIN kb_user_grants g ON g.id = rt.grant_id
+				 SET rt.revoked_at = NOW()
+				 WHERE g.token_hash = ? AND rt.revoked_at IS NULL`,
+				[tokenHash],
+			);
+			await conn.commit();
+			return true;
+		}
+
+		// 再尝试按 refresh_token 撤销
+		const [rtRows] = await conn.query<RowDataPacket[]>(
+			`SELECT family_id, grant_id, client_id FROM kb_oauth_refresh_tokens WHERE token_hash = ?`,
+			[tokenHash],
+		);
+
+		if (rtRows.length > 0 && clientId && String(rtRows[0].client_id ?? "") && String(rtRows[0].client_id) !== clientId) {
+			await conn.rollback();
+			return false;
+		}
+
+		if (rtRows.length > 0) {
+			const { family_id, grant_id } = rtRows[0];
+			await conn.execute(
+				`UPDATE kb_oauth_refresh_tokens SET revoked_at = NOW() WHERE family_id = ? AND revoked_at IS NULL`,
+				[family_id],
+			);
+			await conn.execute(
+				`UPDATE kb_user_grants SET revoked_at = NOW() WHERE id = ? AND revoked_at IS NULL`,
+				[grant_id],
+			);
+			await conn.commit();
+			return true;
+		}
+
+		await conn.rollback();
 		return false;
+	} catch (error) {
+		await conn.rollback().catch(() => undefined);
+		throw error;
+	} finally {
+		conn.release();
 	}
-
-	if (rtRows.length > 0) {
-		const { family_id, grant_id } = rtRows[0];
-		await pool.execute(
-			`UPDATE kb_oauth_refresh_tokens SET revoked_at = NOW() WHERE family_id = ? AND revoked_at IS NULL`,
-			[family_id],
-		);
-		await pool.execute(
-			`UPDATE kb_user_grants SET revoked_at = NOW() WHERE id = ? AND revoked_at IS NULL`,
-			[grant_id],
-		);
-		return true;
-	}
-
-	return false;
 }

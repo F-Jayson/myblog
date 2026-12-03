@@ -60,7 +60,14 @@ async function request<T>(
 
 	const isJson = response.headers.get("content-type")?.includes("application/json");
 	if (isJson) {
-		const payload = await response.json();
+		// 反代 502、登录页 HTML、被截断的响应体都会让 response.json() 抛原生 SyntaxError：
+		// 归一化成 KnowledgeApiError，调用方才有 status 可判断，也能给出可操作提示。
+		let payload: { error?: string; message?: string; interval?: number };
+		try {
+			payload = (await response.json()) as { error?: string; message?: string; interval?: number };
+		} catch {
+			throw new KnowledgeApiError(response.status, { error: "invalid_response", message: `服务端返回了无法解析的响应 (HTTP ${response.status})` });
+		}
 		if (!response.ok) {
 			throw new KnowledgeApiError(response.status, payload);
 		}
@@ -85,6 +92,9 @@ function openBrowser(url: string): boolean {
 			return false;
 		}
 		// [286] spawn 失败以异步 error 事件抛出，必须监听，否则未捕获异常会打挂 MCP 进程
+		// cmd.exe 会对参数做二次解析，URL 里出现 & | < > ^ " 就可能被当成命令分隔符；
+		// 浏览器授权地址不需要这些字符，直接拒绝比转义可靠。
+		if (process.platform === "win32" && /[&|<>^"]/u.test(url)) return false;
 		const child = process.platform === "win32"
 			? spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true })
 			: process.platform === "darwin"
@@ -193,8 +203,12 @@ export async function connectKnowledge(options: {
 	const deadline = Date.now() + deviceReq.expiresIn * 1000;
 	let pollIntervalMs = (deviceReq.interval || 5) * 1000;
 
+	// 首轮不等待：用户往往已经在浏览器里点了授权，白等一个 interval 只是徒增延迟。
+	let firstAttempt = true;
+	let lastTransportError: unknown = null;
 	while (Date.now() < deadline) {
-		await sleep(pollIntervalMs);
+		if (!firstAttempt) await sleep(pollIntervalMs);
+		firstAttempt = false;
 
 		try {
 			const tokenResult = await request<{
@@ -240,11 +254,18 @@ export async function connectKnowledge(options: {
 					throw new Error("授权请求已超时过期，请重新调用 kb_connect。");
 				}
 			}
+			// 网络抖动（fetch 抛 TypeError / AbortError）不该让玩家重新走一遍配对：
+			// 只要还在 deadline 内就继续轮询，把最后一次错误留到超时后统一抛出。
+			if (!(error instanceof KnowledgeApiError)) {
+				lastTransportError = error;
+				continue;
+			}
 			throw error;
 		}
 	}
 
-	throw new Error("授权等待超时 (10 分钟已过)。");
+	const suffix = lastTransportError instanceof Error ? `（最后一次网络错误：${lastTransportError.message}）` : "";
+	throw new Error(`授权等待超时 (10 分钟已过)${suffix}。`);
 }
 
 /**
@@ -253,10 +274,13 @@ export async function connectKnowledge(options: {
 export async function disconnectKnowledge(): Promise<string> {
 	const current = await readCredential();
 	if (!current.accessToken) return "当前尚未连接任何知识库。";
-	// 只删本地凭据并不算断开：服务端的授权仍然有效，直到撤销接口被调用
+	// 只删本地凭据并不算断开：服务端的授权仍然有效，直到撤销接口被调用。
+	// 不能打 /oauth/revoke：那条是标准 OAuth 客户端通道，要求 client_id + client_secret，
+	// 而 MCP 走的是设备授权，根本没有 kb_oauth_clients 记录，调用必然 400/401。
+	// 这里改用 /api/kb-agent/connections/revoke-self，凭 Bearer 令牌撤销自己。
 	let revokeFailed = false;
 	try {
-		await request<void>("/oauth/revoke", { method: "POST", body: { token: current.accessToken } });
+		await request<void>("/api/kb-agent/connections/revoke-self", { method: "POST", token: current.accessToken });
 	} catch {
 		revokeFailed = true;
 	}
@@ -269,7 +293,8 @@ export async function disconnectKnowledge(): Promise<string> {
 /**
  * 带有 Token 校验的基础请求帮助函数
  */
-async function callApi<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+/** 读取本地凭据并做存在性/过期校验，供所有需要令牌的调用共用。 */
+async function requireCredential(): Promise<KnowledgeCredential> {
 	const cred = await readCredential();
 	if (!cred.accessToken) {
 		throw new Error("尚未连接博客个人知识库。请先调用 kb_connect 完成普通用户浏览器配对授权。");
@@ -281,6 +306,11 @@ async function callApi<T>(path: string, method = "GET", body?: unknown): Promise
 			throw new Error("本地知识库凭据已过期，请重新调用 kb_connect 完成配对授权。");
 		}
 	}
+	return cred;
+}
+
+async function callApi<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+	const cred = await requireCredential();
 	return request<T>(path, { method, token: cred.accessToken, body });
 }
 
@@ -394,10 +424,9 @@ export async function apiAddComment(
 }
 
 export async function apiUploadAttachment(documentId: number, localFilePath: string): Promise<any> {
-	const cred = await readCredential();
-	if (!cred.accessToken) {
-		throw new Error("尚未连接博客个人知识库。请先调用 kb_connect。");
-	}
+	// 复用 callApi 的凭据校验（含 expiresAt 提前拦截），避免这里漏掉过期检查后
+	// 传完整个文件才收到 401。
+	const cred = await requireCredential();
 
 	// 与后端 MAX_ATTACHMENT_BYTES 对齐：先看大小再读文件，避免把超大文件整个读进内存
 	const fileStat = await stat(localFilePath).catch(() => null);

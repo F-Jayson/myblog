@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { realpath } from "node:fs/promises";
+import { delimiter, isAbsolute, resolve, sep } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -50,6 +52,52 @@ function jsonResponse(data: unknown) {
 	};
 }
 
+// 与服务端 ALL_KB_SCOPES (apps/api/src/knowledge/agentStore.ts) 保持一致：
+// 写成 z.enum 才能让模型在参数校验阶段就发现拼写错误，而不是等授权完成后才发现权限缺失
+const KB_SCOPES = [
+	"kb:read",
+	"kb:write",
+	"kb:comment",
+	"kb:attachments",
+	"kb:export",
+	"kb:publish",
+	"kb:share",
+	"kb:delete",
+] as const;
+
+// 附件上传的本地路径白名单：路径来自模型（可能被提示词注入），
+// 不能把任意绝对路径直接交给 readFile，否则 ~/.ssh/id_rsa、.env 之类会被当成附件传上去。
+// 默认只放行工作目录；需要额外目录时用 KB_UPLOAD_ROOTS 显式开启（path.delimiter 分隔）。
+const DEFAULT_UPLOAD_ROOTS = [process.cwd()];
+const UPLOAD_ROOTS = [
+	...DEFAULT_UPLOAD_ROOTS,
+	...(process.env.KB_UPLOAD_ROOTS ?? "")
+		.split(delimiter)
+		.map((item) => item.trim())
+		.filter((item) => item !== ""),
+].map((root) => resolve(root));
+
+function isInsideUploadRoots(target: string): boolean {
+	return UPLOAD_ROOTS.some((root) => target === root || target.startsWith(root.endsWith(sep) ? root : root + sep));
+}
+
+async function resolveUploadSource(localFilePath: string): Promise<string> {
+	if (!isAbsolute(localFilePath)) throw new Error(`附件路径必须是绝对路径：${localFilePath}`);
+	let real: string;
+	try {
+		// realpath 会解开符号链接：工作目录里指向 ~/.ssh 的软链同样会被挡在白名单之外
+		real = await realpath(localFilePath);
+	} catch {
+		throw new Error(`附件路径不存在或不可访问：${localFilePath}`);
+	}
+	if (!isInsideUploadRoots(real)) {
+		throw new Error(
+			`附件路径不在允许的目录内：${real}\n默认只允许工作目录 ${DEFAULT_UPLOAD_ROOTS.join("、")}，需要其它目录请设置环境变量 KB_UPLOAD_ROOTS。`,
+		);
+	}
+	return real;
+}
+
 // 状态码到可操作提示的映射：嵌套三元既违反项目规范，也不方便继续扩展
 const STATUS_HINTS = new Map<number, string>([
 	[401, "请重新调用 kb_connect 完成配对授权。"],
@@ -62,7 +110,9 @@ const STATUS_HINTS = new Map<number, string>([
 function handleFailure(error: unknown) {
 	if (error instanceof KnowledgeApiError) {
 		const hint = STATUS_HINTS.get(error.status) ?? "";
-		const detail = error.message || error.code || "请求失败";
+		// 5xx 的文案可能带 SQL 片段、堆栈或内部路径：只回状态码与通用描述，
+		// 避免把实现细节送进模型上下文再被它转述给最终用户
+		const detail = error.status >= 500 ? "服务端处理失败" : error.message || error.code || "请求失败";
 		const suffix = hint ? "（" + hint + "）" : "";
 		return textResponse("[" + error.status + " " + error.code + "] " + detail + suffix, true);
 	}
@@ -101,7 +151,7 @@ server.tool(
 	"发起个人知识库连接。在终端输出配对码并在浏览器打开授权页，由普通博客用户勾选具体知识库与权限。密码与 Cookie 绝不进入智能体。",
 	{
 		force: z.boolean().optional().describe("是否强制重新授权连接"),
-		scopes: z.array(z.string()).optional().describe("申请的 scope 列表 (默认 kb:read)"),
+		scopes: z.array(z.enum(KB_SCOPES)).min(1).optional().describe("申请的 scope 列表 (默认 kb:read)"),
 		clientName: z.string().optional().describe("客户端显示名称"),
 	},
 	async ({ force, scopes, clientName }) => {
@@ -349,11 +399,16 @@ server.tool(
 	"从智能体本地计算机读取指定路径的文件，并上传作为文档附件 (大小上限 10MB)。仅本地 MCP 进程会读取文件路径，远程服务端不接触本地路径。",
 	{
 		documentId: z.number().int().positive().describe("目标文档 ID"),
-		localFilePath: z.string().min(1).describe("本地文件绝对路径 (例如 C:/notes/diagram.png)"),
+		localFilePath: z
+			.string()
+			.min(1)
+			.describe("本地文件绝对路径，必须位于工作目录或 KB_UPLOAD_ROOTS 指定的目录内 (例如 C:/notes/diagram.png)"),
 	},
 	async ({ documentId, localFilePath }) => {
 		try {
-			const result = await apiUploadAttachment(documentId, localFilePath);
+			// 先做路径白名单校验，再读文件：readFile 会跟随符号链接，必须用 realpath 判断真实位置
+			const realPath = await resolveUploadSource(localFilePath);
+			const result = await apiUploadAttachment(documentId, realPath);
 			return jsonResponse(result);
 		} catch (error) {
 			return handleFailure(error);
@@ -470,7 +525,23 @@ server.tool(
 	},
 	async ({ documentId, accessMode, explicitRoles }) => {
 		try {
-			const result = await apiSetDocumentAccess(documentId, { accessMode, explicitRoles });
+			// 服务端 setDocumentAccessMode 之后才写名单：inherit 下名单同样会入库但被忽略，
+			// 这种自相矛盾的入参直接拒绝，避免用户以为"继承了还能保留例外"
+			if (accessMode === "inherit" && explicitRoles !== undefined && explicitRoles.length > 0) {
+				return textResponse("accessMode 为 inherit 时不能同时提供 explicitRoles：继承模式会忽略名单。", true);
+			}
+			let dedupedRoles: typeof explicitRoles;
+			if (explicitRoles !== undefined) {
+				// 同一 userId 出现多次时后者覆盖前者（服务端也是按顺序 upsert），
+				// 但静默去重能让结果确定，也顺便拦住重复项把名单撑爆
+				const byUser = new Map<number, "editor" | "commenter" | "viewer">();
+				for (const entry of explicitRoles) byUser.set(entry.userId, entry.role);
+				if (byUser.size > 500) {
+					return textResponse(`名单成员过多（${byUser.size} 人），请分批设置。`, true);
+				}
+				dedupedRoles = [...byUser].map(([userId, role]) => ({ userId, role }));
+			}
+			const result = await apiSetDocumentAccess(documentId, { accessMode, explicitRoles: dedupedRoles });
 			return jsonResponse(result);
 		} catch (error) {
 			return handleFailure(error);
@@ -488,7 +559,8 @@ server.tool(
 	},
 	async ({ documentId, expiresInDays, includeDescendants }) => {
 		try {
-			const result = await apiCreateShareLink(documentId, { expiresInDays, includeDescendants });
+			// 工具描述承诺"默认 7 天"：本地显式兜底，别把默认值完全押在服务端
+			const result = await apiCreateShareLink(documentId, { expiresInDays: expiresInDays ?? 7, includeDescendants });
 			return jsonResponse(result);
 		} catch (error) {
 			return handleFailure(error);
