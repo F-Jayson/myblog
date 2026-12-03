@@ -63,6 +63,13 @@ function objectSchema(properties: Json, required: string[] = []): Json {
 
 const idSchema = { id: { type: "integer", minimum: 1 } };
 
+// 友链是对象数组，逐项校验必需字段：直接把任意数组塞给服务端只会换回一句笼统的 400
+function friendLinksArray(args: Json): Json[] | undefined {
+	const value = args.friendLinks;
+	if (!Array.isArray(value)) return undefined;
+	return value.filter((item): item is Json => Boolean(item) && typeof item === "object" && !Array.isArray(item));
+}
+
 export const contentTools: Tool[] = [
 	{
 		name: "blog_update_category",
@@ -198,7 +205,24 @@ export const contentTools: Tool[] = [
 			const title = stringArg(args, "title");
 			const content = typeof args.content === "string" ? args.content : undefined;
 			if (!page || !title || content === undefined) return text("请提供页面标识、标题和正文。", true);
-			return show(await blogJson("/api/agent/pages", { method: "PUT", body: { page, title, content, friendLinksIntro: stringArg(args, "friendLinksIntro"), friendLinks: args.friendLinks } }));
+			// 服务端 PUT /pages 是整行覆盖：friendLinksIntro / friendLinks 传空会被写成空串与 []，
+			// transfer 页不传这两项就等于清空友链。所以缺字段时先读回现有值再提交。
+			let friendLinksIntro = stringArg(args, "friendLinksIntro");
+			let friendLinks = friendLinksArray(args);
+			if (page === "transfer" && (friendLinksIntro === undefined || friendLinks === undefined)) {
+				const current = await blogJson<{ friendLinksIntro?: unknown; friendLinks?: unknown }>(`/api/agent/pages/${encodeURIComponent(page)}`);
+				if (friendLinksIntro === undefined && typeof current?.friendLinksIntro === "string") {
+					friendLinksIntro = current.friendLinksIntro;
+				}
+				if (friendLinks === undefined && Array.isArray(current?.friendLinks)) {
+					friendLinks = friendLinksArray({ friendLinks: current.friendLinks });
+				}
+			}
+			// 只把真正提供了的字段放进去：显式 undefined 键在 JSON 里会消失，但意图要写清楚
+			const body: Json = { page, title, content };
+			if (friendLinksIntro !== undefined) body.friendLinksIntro = friendLinksIntro;
+			if (friendLinks !== undefined) body.friendLinks = friendLinks;
+			return show(await blogJson("/api/agent/pages", { method: "PUT", body }));
 		},
 	},
 	{
