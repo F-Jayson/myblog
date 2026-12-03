@@ -3,10 +3,11 @@
 // 用法：pnpm --filter @jayson-blog/api puml:install [--force]
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 const VERSION = "1.2025.10";
@@ -20,42 +21,76 @@ const SOURCES = [
 const MIN_BYTES = 20 * 1024 * 1024;
 const force = process.argv.includes("--force");
 
-async function jarLooksValid(path) {
+// 返回 { size } 或 null，调用方直接复用这次 stat 的结果，避免二次 stat 之间
+// 文件被删导致 ENOENT 冒泡成未捕获的 rejection。
+async function inspectJar(path) {
 	try {
 		const info = await stat(path);
-		if (info.size < MIN_BYTES) return false;
+		if (info.size < MIN_BYTES) return null;
 		const handle = await open(path, "r");
 		try {
 			const buffer = Buffer.alloc(2);
 			await handle.read(buffer, 0, 2, 0);
 			// jar 就是 zip：以 "PK" 开头
-			return buffer[0] === 0x50 && buffer[1] === 0x4b;
+			return buffer[0] === 0x50 && buffer[1] === 0x4b ? { size: info.size } : null;
 		} finally {
 			await handle.close();
 		}
 	} catch {
-		return false;
+		return null;
 	}
 }
 
+// Maven 仓库会为每个构件发布 .sha256 / .sha1 摘要 sidecar。镜像被投毒或链路被劫持时，
+// 体积下限 + "PK" 魔数都拦不住，必须比对官方摘要。拿不到 sidecar 时只告警不阻断，
+// 避免因镜像未同步摘要而让 puml:install 完全不可用。
+async function verifyDigest(url, file) {
+	for (const [algorithm, suffix] of [["sha256", ".sha256"], ["sha1", ".sha1"]]) {
+		let expected = "";
+		try {
+			const response = await fetch(`${url}${suffix}`, { redirect: "follow", signal: AbortSignal.timeout(30_000) });
+			if (!response.ok) continue;
+			expected = (await response.text()).trim().split(/\s+/)[0].toLowerCase();
+		} catch {
+			continue;
+		}
+		if (!/^[0-9a-f]+$/.test(expected)) continue;
+		const actual = createHash(algorithm).update(await readFile(file)).digest("hex");
+		if (actual !== expected) throw new Error(`${algorithm} 校验失败（期望 ${expected}，实际 ${actual}）`);
+		return algorithm;
+	}
+	console.warn("  ⚠ 镜像未提供可用的摘要 sidecar，已跳过内容完整性校验");
+	return null;
+}
+
 async function download(url, destination) {
-	const response = await fetch(url, { redirect: "follow" });
+	// 镜像站建立连接后若长时间不发数据，没有超时会让整个脚本无限挂住
+	const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(120_000) });
 	if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
 	const total = Number(response.headers.get("content-length") ?? 0);
 	await mkdir(dirname(destination), { recursive: true });
 	let received = 0;
 	let lastPrint = 0;
 	const source = Readable.fromWeb(response.body);
-	source.on("data", (chunk) => {
-		received += chunk.length;
-		const now = Date.now();
-		if (now - lastPrint < 400) return;
-		lastPrint = now;
-		const percent = total ? ` ${((received / total) * 100).toFixed(1)}%` : "";
-		process.stdout.write(`\r  ${(received / 1024 / 1024).toFixed(1)}MB${percent}`);
+	// 用 Transform 在 pipeline 内部统计进度：提前给 source 挂 data 监听会把它切到 flowing 模式
+	const counter = new Transform({
+		transform(chunk, _encoding, callback) {
+			received += chunk.length;
+			const now = Date.now();
+			if (now - lastPrint >= 400) {
+				lastPrint = now;
+				const percent = total ? ` ${((received / total) * 100).toFixed(1)}%` : "";
+				process.stdout.write(`\r  ${(received / 1024 / 1024).toFixed(1)}MB${percent}`);
+			}
+			callback(null, chunk);
+		},
 	});
-	await pipeline(source, createWriteStream(destination));
-	process.stdout.write("\n");
+	try {
+		await pipeline(source, counter, createWriteStream(destination));
+	} finally {
+		// pipeline 抛错时也要收尾换行，避免失败告警与 \r 进度行挤在同一行
+		if (process.stdout.isTTY) process.stdout.write("\n");
+	}
 	return received;
 }
 
@@ -101,9 +136,9 @@ async function compileOrFail() {
 }
 
 async function main() {
-	if (!force && (await jarLooksValid(TARGET))) {
-		const info = await stat(TARGET);
-		console.log(`✓ 已存在可用的 PlantUML jar：${TARGET}（${(info.size / 1024 / 1024).toFixed(1)}MB）`);
+	const existing = force ? null : await inspectJar(TARGET);
+	if (existing) {
+		console.log(`✓ 已存在可用的 PlantUML jar：${TARGET}（${(existing.size / 1024 / 1024).toFixed(1)}MB）`);
 		await compileOrFail();
 		return;
 	}
@@ -115,7 +150,8 @@ async function main() {
 		try {
 			await rm(temporary, { force: true });
 			const bytes = await download(url, temporary);
-			if (bytes < MIN_BYTES || !(await jarLooksValid(temporary))) throw new Error(`文件不完整（${bytes} 字节）`);
+			if (bytes < MIN_BYTES || !(await inspectJar(temporary))) throw new Error(`文件不完整（${bytes} 字节）`);
+			await verifyDigest(url, temporary);
 			await rename(temporary, TARGET);
 			console.log(`✓ 已安装到 ${TARGET}（${(bytes / 1024 / 1024).toFixed(1)}MB）`);
 			await compileOrFail();

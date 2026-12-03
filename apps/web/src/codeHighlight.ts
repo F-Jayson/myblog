@@ -179,7 +179,8 @@ function lineCommentMarkers(language: HighlightLanguage) {
 	if (language.commentStarts?.length) return language.commentStarts;
 	if (language.key === "python" || language.key === "ruby" || language.key === "bash" || language.key === "yaml") return ["#"];
 	if (language.key === "sql") return ["--"];
-	if (language.key === "html" || language.key === "xml" || language.key === "json" || language.key === "markdown" || language.key === "plaintext") return [];
+	// [240] CSS 只有 /* */ 块注释，`//` 会出现在 url(http://…) 里被误判成行注释
+	if (language.key === "html" || language.key === "xml" || language.key === "json" || language.key === "markdown" || language.key === "plaintext" || language.key === "css") return [];
 	return ["//"];
 }
 
@@ -320,8 +321,10 @@ export function detectLanguage(code: string) {
 		if (rule.test.test(sample)) add(rule.key, rule.score);
 	}
 	try {
-		JSON.parse(sample);
-		add("json", 24);
+		// [241] 只有对象/数组才算 JSON：`123`、`true`、`"hi"` 也能被 JSON.parse 接受，
+		// 直接加分会把普通数字或单行字符串误判成 JSON。
+		const parsed: unknown = JSON.parse(sample);
+		if (parsed !== null && typeof parsed === "object") add("json", 24);
 	} catch { /* 不是完整 JSON 时继续用其它规则 */ }
 	if ((scores.get("cpp") ?? 0) > 0) scores.delete("c");
 	if ((scores.get("typescript") ?? 0) >= 8) scores.set("javascript", Math.max(0, (scores.get("javascript") ?? 0) - 4));
@@ -404,7 +407,9 @@ export function formatSource(code: string, method: FormatMethodId, languageKey?:
 		}
 	}
 	if (method === "sql") return { code: uppercaseSql(code), message: "SQL 关键字已转为大写，字符串和注释未改动。" };
-	if (!BRACE_LANGUAGES.has(language.key) && !/[{}()[\]]/u.test(code)) {
+	// [242] 只看语言是否属于括号语言：原先「含任意括号就走 braceFormat」会让
+	// markdown/python/sql 这类非括号语言也被意外重排，与返回的提示语义不一致。
+	if (!BRACE_LANGUAGES.has(language.key)) {
 		return { code: trimLines(code), message: `${language.label} 不适合括号重排，已改为整理空白。` };
 	}
 	return { code: braceFormat(code, language.key), message: "已按括号层级用两个空格重新缩进。" };

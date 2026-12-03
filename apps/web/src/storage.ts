@@ -27,5 +27,11 @@ export function readStoredNumber(key: string, fallback: number): number {
 export function readStoredBoolean(key: string, fallback: boolean): boolean {
 	const raw = readStoredValue(key);
 	if (raw === null) return fallback;
-	return raw === "true";
+	// 与 readStoredNumber 保持一致：只在能明确解析为布尔值时采用存储值，
+	// 其余（空串、脏数据、被外部改写的 "1"/"yes"）一律回退到调用方的 fallback，
+	// 避免默认开启的开关被静默关掉。
+	const normalized = raw.trim().toLowerCase();
+	if (normalized === "true") return true;
+	if (normalized === "false") return false;
+	return fallback;
 }

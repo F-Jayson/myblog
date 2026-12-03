@@ -41,8 +41,8 @@ import {
 	updateDocumentAccessService,
 	upsertLibraryMemberService,
 } from "./service.js";
-import { getLibraryRecord, softDeleteLibrary, updateLibrary } from "./repository.js";
-import { saveUserSpaceFile } from "../storage.js";
+import { getCommentRecord, getLibraryRecord, getShareLinkById, softDeleteLibrary, updateLibrary } from "./repository.js";
+import { saveUserSpaceFile, userSpaceLocalPath } from "../storage.js";
 import { KbAccessDeniedError, KbNotFoundError, KbVersionConflictError } from "./errors.js";
 import {
 	checkKbAgentLibraryAllowed,
@@ -58,7 +58,6 @@ export const knowledgeRoutes = Router();
 
 // 挂载普通用户 MCP Agent 认证与端点
 knowledgeRoutes.use(loadKbAgentContext);
-knowledgeRoutes.use("/agent", kbAgentRoutes);
 
 // 内存中缓存 10MB 内的文件上传
 const upload = multer({
@@ -90,6 +89,11 @@ export const requireKnowledgeBaseWriteEnabled: RequestHandler = (_req, res, next
 };
 
 knowledgeRoutes.use(requireKnowledgeBaseEnabled);
+
+// [207] /agent 必须在功能开关之后挂载：开关关闭时 Agent 端点同样要返回
+// KB_FEATURE_DISABLED，否则凭已签发的 kb-agent Token 可以绕过维护期停服。
+// loadKbAgentContext 仍挂载在最前，保证 Agent 错误分支能读到 commentUser。
+knowledgeRoutes.use("/agent", kbAgentRoutes);
 
 // 提取当前登录普通用户中间件
 function requireUser(req: Request, res: Response): number | null {
@@ -722,10 +726,14 @@ knowledgeRoutes.get("/attachments/:id", requireKbScope("kb:read"), async (req: R
 		res.setHeader("Cache-Control", "private, no-cache, no-store");
 
 		// 读取文件流或本地文件发送
-		const { resolve } = await import("node:path");
-		const { fileURLToPath } = await import("node:url");
-		const uploadsDir = fileURLToPath(new URL("../../../../uploads/user-space/", import.meta.url));
-		const localPath = resolve(uploadsDir, att.storageKey.replace("user-space/", ""));
+		// storageKey 里若混入 `../`（历史数据、导入数据都可能），直接 resolve 会穿越到
+		// user-space 目录之外读到任意文件；userSpaceLocalPath 会校验它必须是纯文件名。
+		const key = String(att.storageKey ?? "");
+		const localPath = userSpaceLocalPath(key.startsWith("user-space/") ? key.slice("user-space/".length) : key);
+		if (!localPath) {
+			res.status(404).json({ error: "FILE_NOT_FOUND", message: "附件存储键不合法" });
+			return;
+		}
 
 		res.sendFile(localPath, (err) => {
 			if (err && !res.headersSent) {
@@ -975,6 +983,12 @@ knowledgeRoutes.delete("/share-links/:id", requireKnowledgeBaseWriteEnabled, req
 		const userId = requireUser(req, res);
 		if (!userId) return;
 		const linkId = Number(req.params.id);
+		// Agent 令牌的库范围限制也要覆盖写操作：否则一个只被授权 A 库的令牌
+		// 只要知道 B 库的 share-link id 就能把别人的分享链接撤销。
+		const link = await getShareLinkById(linkId);
+		if (link && !checkKbAgentLibraryAllowed(req, link.libraryId)) {
+			throw new KbAccessDeniedError("该知识库不在当前 Agent 授权访问范围内");
+		}
 		await revokeShareLinkService(userId, linkId);
 		res.json({ message: "分享链接已撤销" });
 	} catch (error) {
@@ -1057,6 +1071,11 @@ knowledgeRoutes.post("/comments/:id/resolve", requireKnowledgeBaseWriteEnabled, 
 		const userId = requireUser(req, res);
 		if (!userId) return;
 		const commentId = Number(req.params.id);
+		// 同上：Agent 令牌不得越出授权库范围标记/解决评论
+		const comment = await getCommentRecord(commentId);
+		if (comment && !checkKbAgentLibraryAllowed(req, comment.libraryId)) {
+			throw new KbAccessDeniedError("该知识库不在当前 Agent 授权访问范围内");
+		}
 		await resolveCommentService(userId, commentId);
 		res.json({ message: "评论已标记为已解决" });
 	} catch (error) {

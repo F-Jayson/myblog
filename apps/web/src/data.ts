@@ -28,7 +28,7 @@ export const fallbackSite: SiteData = {
 	categories: [],
 	tags: [],
 	dynamics: [],
-	announcement: { content: "", updatedAt: "", displayItems: [] },
+	announcement: { content: "", updatedAt: "", historyId: null, displayItems: [] },
 	hue: 240,
 };
 
@@ -37,5 +37,5 @@ export function fallbackPage(page = 1, pageSize = 10): Paginated<PostSummary> {
 }
 
 export function fallbackPostsFor(params: { page?: number; pageSize?: number; category?: string; tag?: string; q?: string } = {}): Paginated<PostSummary> {
-	return { items: [], page: params.page ?? 1, pageSize: params.pageSize ?? 10, total: 0, totalPages: 1 };
+	return fallbackPage(params.page ?? 1, params.pageSize ?? 10);
 }

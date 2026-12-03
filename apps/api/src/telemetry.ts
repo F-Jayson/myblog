@@ -37,10 +37,13 @@ function cleanSql(statement: string) {
 		.slice(0, 240);
 }
 
+/** 数据库状态探测语句：db.ts 执行、这里判定，两处共用同一字面量，避免别名改动后探针被当成业务 SQL。 */
+export const DATABASE_STATUS_SQL = "SELECT VERSION() AS version, DATABASE() AS name, @@hostname AS host";
+
 function isObservabilityProbe(statement: string) {
 	const normalized = statement.replace(/\s+/gu, " ").trim().replace(/;+$/u, "").toUpperCase();
 	return normalized === "SELECT 1"
-		|| normalized === "SELECT VERSION() AS VERSION, DATABASE() AS NAME, @@HOSTNAME AS HOST";
+		|| normalized === DATABASE_STATUS_SQL.toUpperCase();
 }
 
 function isWriteStatement(statement: string) {

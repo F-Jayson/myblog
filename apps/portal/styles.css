@@ -1,6 +1,7 @@
 :root {
 	font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-	font-size: 16px;
+	/* 用相对单位跟随用户的浏览器默认字号，不要钉死 16px（WCAG 1.4.4 文本缩放） */
+	font-size: 100%;
 	color: #19251f;
 	background: #e9f1ed;
 	--hue: 165;
@@ -12,7 +13,8 @@
 	--btn-hover: #c0e9d6;
 	--deep-text: #19251f;
 	--muted-text: rgb(0 0 0 / 0.56);
-	--faint-text: rgb(0 0 0 / 0.54);
+	/* 0.54 叠在页底 #e9f1ed 上只有约 4.44:1，达不到小字号正文的 AA 4.5:1 */
+	--faint-text: rgb(0 0 0 / 0.66);
 	--line: rgb(0 0 0 / 0.08);
 	--shadow: 0 8px 28px rgb(0 0 0 / 0.04);
 	--radius: 1rem;
@@ -86,7 +88,7 @@ img { display: block; max-width: 100%; }
 	border: 0;
 }
 
-.site-shell { min-height: 100vh; overflow-x: clip; }
+.site-shell { min-height: 100vh; min-height: 100dvh; overflow-x: clip; }
 .top-row {
 	/* 导航要跟随页面滚动：sticky 只能相对“更高的”父级生效，
 	   所以把 sticky 放这一层，.navbar 自身改成普通定位 */
@@ -110,8 +112,11 @@ img { display: block; max-width: 100%; }
 	border: 1px solid rgb(255 255 255 / .24);
 	border-top: 0;
 	border-radius: 0 0 .75rem .75rem;
+	/* 不支持 color-mix 的内核要用实色兜底，否则导航整条声明失效变成全透明 */
+	background: var(--card-bg);
 	background: color-mix(in srgb, var(--card-bg) 62%, transparent);
 	box-shadow: var(--shadow);
+	-webkit-backdrop-filter: blur(5px);
 	backdrop-filter: blur(5px);
 }
 .brand {
@@ -134,7 +139,14 @@ img { display: block; max-width: 100%; }
 	color: var(--muted-text);
 	transition: background .16s, color .16s, transform .16s;
 }
-.icon-button:hover { background: var(--btn-bg); color: var(--primary); }
+/* 悬停效果只在真指针设备上生效，触屏点按后不会残留高亮；键盘用户靠 :focus-visible 拿到等价反馈 */
+@media (hover: hover) {
+	.icon-button:hover { background: var(--btn-bg); color: var(--primary); }
+}
+.icon-button:focus-visible {
+	outline: 2px solid var(--primary);
+	outline-offset: 2px;
+}
 .icon-button:active { transform: scale(.94); }
 .icon-button .moon { display: none; }
 :root.dark .icon-button .sun { display: none; }
@@ -157,7 +169,8 @@ img { display: block; max-width: 100%; }
 	background-size: cover;
 	background-repeat: no-repeat;
 }
-.hero-image-current,
+/* 只在真的要做交叉淡入淡出时提升合成层，常驻 will-change 会长期占用显存 */
+.hero-image-current.is-crossfading,
 .hero-image-outgoing { will-change: opacity; }
 .hero-image-outgoing { z-index: 1; animation: wallpaper-fade-out var(--hero-fade-ms) ease both; }
 .hero-image-current.is-crossfading { z-index: 2; animation: wallpaper-fade-in var(--hero-fade-ms) ease both; }
@@ -166,7 +179,8 @@ img { display: block; max-width: 100%; }
 .hero-scrim {
 	position: absolute;
 	inset: 0;
-	background: linear-gradient(to bottom, rgb(0 0 0 / .18), rgb(0 0 0 / .25) 48%, color-mix(in srgb, var(--page-bg) 100%, transparent) 100%);
+	/* 末段用 var(--page-bg) 直写：color-mix(…100%…) 与它等价，还会在旧内核上让整条渐变失效 */
+	background: linear-gradient(to bottom, rgb(0 0 0 / .18), rgb(0 0 0 / .25) 48%, var(--page-bg) 100%);
 }
 .hero-content {
 	position: absolute;
@@ -279,10 +293,18 @@ img { display: block; max-width: 100%; }
 	color: var(--muted-text);
 	transition: border-color .16s, background .16s, transform .16s;
 }
-.card:hover {
-	border-color: color-mix(in srgb, var(--primary) 42%, transparent);
-	background: var(--btn-bg);
-	transform: translateY(-2px);
+@media (hover: hover) {
+	.card:hover {
+		border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+		background: var(--btn-bg);
+		transform: translateY(-2px);
+	}
+}
+/* 卡片本身就是链接，键盘聚焦时必须看得出落点 */
+.card:focus-visible {
+	border-color: var(--primary);
+	outline: 2px solid var(--primary);
+	outline-offset: 2px;
 }
 .card-icon {
 	display: grid;

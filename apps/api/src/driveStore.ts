@@ -394,7 +394,7 @@ async function assertQuota(connection: DbConnection, owner: DriveOwner, incoming
 	}
 	const current = await sumDriveBytes(connection, owner);
 	if (current - Math.max(0, replacedBytes) + Math.max(0, incomingBytes) > ADMIN_DRIVE_MAX_BYTES) {
-		throw new DriveError(507, "管理员网盘空间不足（上限 2GB）");
+		throw new DriveError(507, `管理员网盘空间不足（上限 ${(ADMIN_DRIVE_MAX_BYTES / 1024 / 1024 / 1024).toFixed(0)}GB）`);
 	}
 }
 
@@ -496,7 +496,8 @@ export async function saveDriveStream(owner: DriveOwner, path: string, source: R
 	const existing = await getDriveNode(owner, normalized);
 	if (existing?.type === "folder") throw new DriveError(405, "同名目录已存在");
 	if (options.ifNoneMatchStar && existing) throw new DriveError(412, "文件已存在");
-	if (options.ifMatch && existing && quoteDriveEtag(existing.etag) !== options.ifMatch.trim()) throw new DriveError(412, "ETag 不匹配");
+	// RFC 7232：携带 If-Match 但目标不存在时同样必须失败，否则“带前置条件的新建”会被静默执行。
+	if (options.ifMatch && (!existing || quoteDriveEtag(existing.etag) !== options.ifMatch.trim())) throw new DriveError(412, "ETag 不匹配");
 
 	const parent = await getParentFolder(pool, owner, normalized);
 	const quota = await getDriveQuota(owner);
@@ -594,6 +595,14 @@ async function renameSubtree(connection: DbConnection, owner: DriveOwner, oldPat
 		   AND LEFT(path, CHAR_LENGTH(?) + 1) = CONCAT(?, '/')`,
 		[randomUUID(), newPath, oldLength + 1, owner.kind, owner.id, oldPath, oldPath]
 	);
+	// 锁记录挂在旧路径上会变成永远访问不到的残留，并对新路径“自动解锁”。
+	await connection.execute(
+		`UPDATE drive_locks
+		 SET path = CONCAT(?, SUBSTRING(path, ?))
+		 WHERE owner_type = ? AND owner_id = ?
+		   AND LEFT(path, CHAR_LENGTH(?) + 1) = CONCAT(?, '/')`,
+		[newPath, oldLength + 1, owner.kind, owner.id, oldPath, oldPath]
+	);
 }
 
 export async function renameDriveNode(owner: DriveOwner, path: string, newNameRaw: string): Promise<DriveNode> {
@@ -604,12 +613,11 @@ export async function renameDriveNode(owner: DriveOwner, path: string, newNameRa
 	if (newName === node.name) return node;
 	const newPath = joinDrivePath(parentDrivePath(normalized), newName);
 	if (await getDriveNode(owner, newPath)) throw new DriveError(409, "同名文件或目录已存在");
-	const oldParent = parentDrivePath(normalized);
-	const newParent = parentDrivePath(newPath);
+	const parent = parentDrivePath(normalized);
 	return withTransaction(async (connection) => {
 		await renameSubtree(connection, owner, normalized, newPath, newName);
-		await touchDriveParent(connection, owner, (await queryDriveNode(connection, owner, oldParent))?.id ?? null);
-		if (newParent !== oldParent) await touchDriveParent(connection, owner, (await queryDriveNode(connection, owner, newParent))?.id ?? null);
+		// newPath 的父目录恒等于原父目录（只换最后一段），只需 touch 一次。
+		await touchDriveParent(connection, owner, (await queryDriveNode(connection, owner, parent))?.id ?? null);
 		const row = await queryDriveNode(connection, owner, newPath);
 		if (!row) throw new DriveError(500, "重命名失败");
 		return row;
@@ -621,26 +629,22 @@ export async function deleteDriveNode(owner: DriveOwner, path: string, ifHeader?
 	if (normalized === "/") throw new DriveError(405, "不能删除根目录");
 	const node = await getDriveNodeOrThrow(owner, normalized);
 	await assertDriveUnlocked(owner, normalized, ifHeader);
-	const subtree = await listDriveSubtree(owner, normalized);
-	const storageKeys = subtree.filter((item) => item.type === "file" && item.storageKey).map((item) => item.storageKey);
+	// 不要在事务外先取子树：listDriveSubtree 有 5000 条上限，截断后按路径整棵删除
+	// 会漏掉超出部分的文件实体（永久孤儿、占用真实存储）。改成在事务内一次性取出。
 	const result = await withTransaction(async (connection) => {
 		const parentId = node.parentId;
-		const subtreeClause = `path = ? OR LEFT(path, CHAR_LENGTH(?) + 1) = CONCAT(?, '/')`;
-		const [deleted] = await connection.execute<ResultSetHeader>(
-			`DELETE FROM drive_nodes WHERE owner_type = ? AND owner_id = ? AND (${subtreeClause})`,
-			[owner.kind, owner.id, normalized, normalized, normalized]
-		);
-		await connection.execute(
-			`DELETE FROM drive_locks WHERE owner_type = ? AND owner_id = ? AND (path = ? OR LEFT(path, CHAR_LENGTH(?) + 1) = CONCAT(?, '/'))`,
-			[owner.kind, owner.id, normalized, normalized, normalized]
-		);
+		const rows = await deleteNodeRows(connection, owner, normalized);
 		await touchDriveParent(connection, owner, parentId);
-		return deleted;
+		return rows;
 	});
-	for (const storageKey of storageKeys) await removeStoredDriveFile(storageKey);
-	const files = subtree.filter((item) => item.type === "file").length;
-	const folders = subtree.filter((item) => item.type === "folder").length;
-	return { files, folders: Math.max(0, folders) };
+	for (const storageKey of subtreeStorageKeys(result)) await removeStoredDriveFile(storageKey);
+	const files = result.filter((row) => row.node_type === "file").length;
+	const folders = result.filter((row) => row.node_type === "folder").length;
+	return { files, folders };
+}
+
+function subtreeStorageKeys(rows: RowDataPacket[]): string[] {
+	return rows.filter((row) => row.node_type === "file").map((row) => String(row.storage_key)).filter(Boolean);
 }
 
 async function deleteNodeRows(connection: DbConnection, owner: DriveOwner, path: string) {
@@ -656,7 +660,7 @@ async function deleteNodeRows(connection: DbConnection, owner: DriveOwner, path:
 		"DELETE FROM drive_locks WHERE owner_type = ? AND owner_id = ? AND (path = ? OR LEFT(path, CHAR_LENGTH(?) + 1) = CONCAT(?, '/'))",
 		[owner.kind, owner.id, path, path, path]
 	);
-	return rows.filter((row) => row.node_type === "file").map((row) => String(row.storage_key)).filter(Boolean);
+	return rows;
 }
 
 export async function moveDriveNode(owner: DriveOwner, sourcePath: string, destinationPath: string, overwrite: boolean): Promise<DriveNode> {
@@ -666,6 +670,9 @@ export async function moveDriveNode(owner: DriveOwner, sourcePath: string, desti
 	if (destination === "/") throw new DriveError(409, "目标路径无效");
 	if (source === destination) return getDriveNodeOrThrow(owner, source);
 	if (destination.startsWith(`${source}/`)) throw new DriveError(409, "不能把目录移动到自身内部");
+	// 反向关系同样必须拒绝：destination 是 source 的祖先时，overwrite 会先删掉
+	// 包含源在内的目标子树，随后 renameSubtree 找不到源行。
+	if (source.startsWith(`${destination}/`)) throw new DriveError(409, "不能把目录移动到其父级或祖先路径");
 	const node = await getDriveNodeOrThrow(owner, source);
 	const destinationExisting = await getDriveNode(owner, destination);
 	if (destinationExisting && !overwrite) throw new DriveError(412, "目标已存在");
@@ -682,7 +689,7 @@ export async function moveDriveNode(owner: DriveOwner, sourcePath: string, desti
 		await touchDriveParent(connection, owner, storedParentId(destParent));
 		return removed;
 	});
-	for (const storageKey of replacedStorageKeys) await removeStoredDriveFile(storageKey);
+	for (const storageKey of subtreeStorageKeys(replacedStorageKeys)) await removeStoredDriveFile(storageKey);
 	return getDriveNodeOrThrow(owner, destination);
 }
 
@@ -712,9 +719,12 @@ export async function copyDriveNode(owner: DriveOwner, sourcePath: string, desti
 	if (destination === "/") throw new DriveError(409, "目标路径无效");
 	if (source === destination) throw new DriveError(409, "源和目标相同");
 	if (destination.startsWith(`${source}/`)) throw new DriveError(409, "不能把目录复制到自身内部");
-	const sourceNode = await getDriveNodeOrThrow(owner, source);
-	const subtree = await listDriveSubtree(owner, source);
-	if (!subtree.length) throw new DriveError(404, "源文件不存在");
+	if (source.startsWith(`${destination}/`)) throw new DriveError(409, "不能把目录复制到其父级或祖先路径");
+	await getDriveNodeOrThrow(owner, source);
+	// 多取一条用来判断是否被 MAX_SUBTREE_NODES 截断：静默只复制前 5000 个节点
+	// 会让用户看到“成功但内容缺失”的副本，宁可直接报错。
+	const subtree = await listDriveSubtree(owner, source, MAX_SUBTREE_NODES + 1);
+	if (subtree.length > MAX_SUBTREE_NODES) throw new DriveError(413, `目录节点数超过 ${MAX_SUBTREE_NODES} 个，无法一次性复制`);
 	const destinationExisting = await getDriveNode(owner, destination);
 	if (destinationExisting && !overwrite) throw new DriveError(412, "目标已存在");
 	await getParentFolder(pool, owner, destination);
@@ -831,8 +841,8 @@ export async function getDriveLockAtPath(owner: DriveOwner, path: string): Promi
  * ancestor directory. Directory boundaries are checked with a "/" suffix so
  * `/a` never covers `/ab`.
  */
-export async function listDriveLocks(owner: DriveOwner, path: string): Promise<DriveLockInfo[]> {
-	const [rows] = await pool.query<RowDataPacket[]>(
+export async function listDriveLocks(owner: DriveOwner, path: string, client: Queryable = pool): Promise<DriveLockInfo[]> {
+	const [rows] = await client.query<RowDataPacket[]>(
 		`SELECT * FROM drive_locks
 		 WHERE owner_type = ? AND owner_id = ? AND expires_at > NOW()
 		   AND (path = ? OR (depth = 'infinity' AND LEFT(?, CHAR_LENGTH(path) + 1) = CONCAT(path, '/')))`,
@@ -859,18 +869,23 @@ export async function lockDriveNode(owner: DriveOwner, path: string, options: {
 	const normalized = normalizeDrivePath(path);
 	if (normalized === "/") throw new DriveError(403, "不能锁定根目录");
 	const submitted = new Set(driveIfHeaderTokens(options.ifHeader));
-	const applicable = await listDriveLocks(owner, normalized);
-	const conflicting = applicable.filter((lock) => !submitted.has(lock.token));
-	if (conflicting.length) throw new DriveError(423, "资源已被其他客户端锁定");
-	const existingExact = applicable.find((lock) => lock.path === normalized);
-	if (existingExact && submitted.has(existingExact.token)) {
+	// 冲突检查与插入必须在同一个事务里、并先锁住 owner 行：否则两个客户端同时
+	// 对重叠路径加锁（如 A 锁 /a 且 depth=infinity、B 锁 /a/b）时双方检查都会通过。
+	const renewed = await withTransaction(async (connection) => {
+		await lockOwnerRow(connection, owner);
+		const applicable = await listDriveLocks(owner, normalized, connection);
+		const conflicting = applicable.filter((lock) => !submitted.has(lock.token));
+		if (conflicting.length) throw new DriveError(423, "资源已被其他客户端锁定");
+		const existingExact = applicable.find((lock) => lock.path === normalized);
+		if (!existingExact || !submitted.has(existingExact.token)) return null;
 		const expiresAt = new Date(Date.now() + options.timeoutSeconds * 1000);
-		await pool.execute(
+		await connection.execute(
 			"UPDATE drive_locks SET expires_at = ?, lock_owner = ? WHERE owner_type = ? AND owner_id = ? AND path = ?",
 			[expiresAt, options.lockOwner.slice(0, 255), owner.kind, owner.id, normalized]
 		);
-		return { lock: { ...existingExact, owner: options.lockOwner.slice(0, 255), expiresAt: expiresAt.toISOString() }, created: false };
-	}
+		return { lock: { ...existingExact, owner: options.lockOwner.slice(0, 255), expiresAt: expiresAt.toISOString() }, created: false } as const;
+	});
+	if (renewed) return renewed;
 
 	const node = await getDriveNode(owner, normalized);
 	if (!node) {
@@ -893,10 +908,15 @@ export async function lockDriveNode(owner: DriveOwner, path: string, options: {
 	const token = `opaquelocktoken:${randomUUID()}`;
 	const expiresAt = new Date(Date.now() + options.timeoutSeconds * 1000);
 	try {
-		await pool.execute(
-			"INSERT INTO drive_locks (owner_type, owner_id, path, lock_token, lock_owner, depth, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			[owner.kind, owner.id, normalized, token, options.lockOwner.slice(0, 255), options.depth, expiresAt]
-		);
+		await withTransaction(async (connection) => {
+			await lockOwnerRow(connection, owner);
+			const applicable = await listDriveLocks(owner, normalized, connection);
+			if (applicable.some((lock) => !submitted.has(lock.token))) throw new DriveError(423, "资源已被其他客户端锁定");
+			await connection.execute(
+				"INSERT INTO drive_locks (owner_type, owner_id, path, lock_token, lock_owner, depth, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				[owner.kind, owner.id, normalized, token, options.lockOwner.slice(0, 255), options.depth, expiresAt]
+			);
+		});
 	} catch (error) {
 		if (isDuplicateError(error)) throw new DriveError(423, "资源已被其他客户端锁定");
 		throw error;

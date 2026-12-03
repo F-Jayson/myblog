@@ -1,17 +1,18 @@
 import mysql from "mysql2/promise";
 import { config } from "./config.js";
-import { getLastDatabaseActivityAt, getLastDatabaseWriteAt, recordSql } from "./telemetry.js";
+import { DATABASE_STATUS_SQL, getLastDatabaseActivityAt, getLastDatabaseWriteAt, recordSql } from "./telemetry.js";
 
 export const pool = mysql.createPool({
 	...config.db,
 	charset: "utf8mb4",
 	dateStrings: true,
-	multipleStatements: true,
 	waitForConnections: true,
 });
 
 // mysql2's promise facade delegates to this callback pool. Instrument it once so
 // repository queries and transaction-bound connection queries share SQL timings.
+// `_allConnections` / `_freeConnections` / `config.connectionLimit` are mysql2 internals:
+// 升级 mysql2 小版本时必须复核这些字段仍然存在，否则连接数会静默变成 null（不报错）。
 const rawPool = pool.pool as unknown as {
 	query: (...args: unknown[]) => unknown;
 	execute: (...args: unknown[]) => unknown;
@@ -60,10 +61,20 @@ export async function getDatabaseStatus() {
 		const activeConnections = totalConnections === null || idleConnections === null ? null : Math.max(0, totalConnections - idleConnections);
 		return { activeConnections, idleConnections, totalConnections };
 	};
+	// 成功与失败分支共用一次组装，避免后续加字段时只改一处导致两种返回形状不一致
+	const buildStatus = (database: { name: string; host: string; version: string | null }) => ({
+		connected: database.version !== null,
+		checkedAt,
+		lastActivityAt: getLastDatabaseActivityAt(),
+		lastWriteAt: getLastDatabaseWriteAt(),
+		database: { ...database, configuredConnectionLimit, ...connectionSnapshot() },
+	});
 	try {
-		const [[row]] = await pool.query<mysql.RowDataPacket[]>("SELECT VERSION() AS version, DATABASE() AS name, @@hostname AS host");
-		return { connected: true, checkedAt, lastActivityAt: getLastDatabaseActivityAt(), lastWriteAt: getLastDatabaseWriteAt(), database: { name: String(row?.name ?? config.db.database), host: String(row?.host ?? config.db.host), version: String(row?.version ?? "unknown"), configuredConnectionLimit, ...connectionSnapshot() } };
-	} catch {
-		return { connected: false, checkedAt, lastActivityAt: getLastDatabaseActivityAt(), lastWriteAt: getLastDatabaseWriteAt(), database: { name: config.db.database, host: config.db.host, version: null, configuredConnectionLimit, ...connectionSnapshot() } };
+		const [[row]] = await pool.query<mysql.RowDataPacket[]>(DATABASE_STATUS_SQL);
+		return buildStatus({ name: String(row?.name ?? config.db.database), host: String(row?.host ?? config.db.host), version: String(row?.version ?? "unknown") });
+	} catch (error) {
+		// 探测失败本身不能抛出，但必须留下现场信息，否则监控面板只剩 connected:false
+		console.warn("[db] 数据库状态探测失败", error);
+		return buildStatus({ name: config.db.database, host: config.db.host, version: null });
 	}
 }

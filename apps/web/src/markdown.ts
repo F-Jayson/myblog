@@ -48,16 +48,21 @@ function attributeValue(tag: string, name: string) {
 	let pattern = ATTRIBUTE_PATTERNS.get(name);
 	if (!pattern) {
 		const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-		pattern = new RegExp(`\\b${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
+		// [238] 用空白/起始边界而不是 \b：`-` 属于非单词字符，\bsrc 会误命中 data-src
+		pattern = new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
 		ATTRIBUTE_PATTERNS.set(name, pattern);
 	}
 	const match = tag.match(pattern);
 	return (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
 }
 
-function pushImage(images: DynamicImage[], src: string, alt = "", width?: number, height?: number) {
+// [239] 去重改用 Set，并把数量上限下推到这里：正文图片数量外部可控，
+// 原先的 some() 线性扫描会在长文里退化成 O(n²) 且数组无上限增长。
+function pushImage(images: DynamicImage[], seen: Set<string>, src: string, alt = "", width?: number, height?: number) {
+	if (images.length >= MAX_DYNAMIC_IMAGES) return;
 	const resolved = resolveMediaUrl(src);
-	if (!resolved || images.some((image) => image.src === resolved)) return;
+	if (!resolved || seen.has(resolved)) return;
+	seen.add(resolved);
 	images.push({
 		src: resolved,
 		alt: alt.trim(),
@@ -67,8 +72,15 @@ function pushImage(images: DynamicImage[], src: string, alt = "", width?: number
 }
 
 export function parseDynamicImageSize(body: string): DynamicImageSize {
-	const match = resetRegex(IMAGE_SIZE_COMMENT).exec(body); // [237] 复用顶部常量，避免规则漂移
-	const size = match?.[1]?.toLowerCase();
+	// [237] 只认同非代码片段里的指令，与 stripMarkdownImages 的清理范围保持一致
+	let found: string | undefined;
+	transformOutsideCode(body, (chunk) => {
+		if (found) return chunk;
+		const match = resetRegex(IMAGE_SIZE_COMMENT).exec(chunk);
+		if (match) found = match[1]?.toLowerCase();
+		return chunk;
+	});
+	const size = found;
 	return size === "small" || size === "large" ? size : "medium";
 }
 
@@ -93,14 +105,17 @@ export function stripMarkdownImages(source: string) {
 
 export function extractMarkdownImages(source: string): DynamicImage[] {
 	const images: DynamicImage[] = [];
+	const seen = new Set<string>();
 	transformOutsideCode(source, (chunk) => {
+		if (images.length >= MAX_DYNAMIC_IMAGES) return chunk;
 		for (const tag of chunk.match(resetRegex(HTML_IMAGE)) ?? []) {
 			const src = attributeValue(tag, "src");
 			if (!src) continue;
-			pushImage(images, src, attributeValue(tag, "alt"), Number(attributeValue(tag, "width")), Number(attributeValue(tag, "height")));
+			pushImage(images, seen, src, attributeValue(tag, "alt"), Number(attributeValue(tag, "width")), Number(attributeValue(tag, "height")));
 		}
 		for (const match of chunk.matchAll(resetRegex(MARKDOWN_IMAGE))) {
-			pushImage(images, match[2] ?? "", match[1] ?? "", Number(match[5] || ""), Number(match[6] || ""));
+			if (images.length >= MAX_DYNAMIC_IMAGES) break;
+			pushImage(images, seen, match[2] ?? "", match[1] ?? "", Number(match[5] || ""), Number(match[6] || ""));
 		}
 		return chunk;
 	});
@@ -109,7 +124,8 @@ export function extractMarkdownImages(source: string): DynamicImage[] {
 
 export function collectDynamicImages(body: string, extra: string[] = []): DynamicImage[] {
 	const images = extractMarkdownImages(body);
-	for (const item of extra) pushImage(images, item);
+	const seen = new Set(images.map((image) => image.src));
+	for (const item of extra) pushImage(images, seen, item);
 	return images.slice(0, MAX_DYNAMIC_IMAGES);
 }
 

@@ -24,8 +24,14 @@ function Normalize-CommandLine([string]$Value) {
 function Test-CreationDateMatches($ProcessInfo, [string]$RecordedCreationDate) {
 	if ([string]::IsNullOrWhiteSpace($RecordedCreationDate)) { return $false }
 	$recorded = [datetime]::MinValue
-	$parsed = [datetime]::TryParse($RecordedCreationDate, [Globalization.CultureInfo]::CurrentCulture, [Globalization.DateTimeStyles]::AssumeLocal, [ref]$recorded)
-	if (-not $parsed) { return $false }
+	# 先按当前区域解析，再用不变区域兜底：start/stop 之间改过区域设置时仍能识别同一时刻
+	$styles = [Globalization.DateTimeStyles]::AssumeLocal
+	$parsed = [datetime]::TryParse($RecordedCreationDate, [Globalization.CultureInfo]::CurrentCulture, $styles, [ref]$recorded) -or
+		[datetime]::TryParse($RecordedCreationDate, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$recorded)
+	if (-not $parsed) {
+		Write-Warning "PID $($ProcessInfo.ProcessId): the recorded creation time '$RecordedCreationDate' could not be parsed; it was not stopped."
+		return $false
+	}
 	$created = [datetime]$ProcessInfo.CreationDate
 	return [Math]::Abs(($created - $recorded).TotalSeconds) -lt 2
 }
@@ -53,11 +59,14 @@ function Test-LegacyProcessIdentity($ProcessInfo, [string]$ExpectedCommand, [str
 
 function Stop-TrackedProcess([int]$ProcessId, [string]$ExpectedCommand, [string]$RecordedCommandLine = "", [string]$RecordedCreationDate = "", [string]$RecordedStartedAt = "") {
 	if ($ProcessId -le 0) { return $true }
-	if (-not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) { return $true }
 	$processInfo = Get-ProcessInfo $ProcessId
 	if (-not $processInfo) {
-		Write-Warning "PID $($ProcessId) is running but could not be inspected; it was not stopped."
-		return $false
+		# CIM 探测不到时再用 Get-Process 复核：能查询到说明只是无法检查（访问被拒绝），不能当作已停止
+		if (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
+			Write-Warning "PID $($ProcessId) is running but could not be inspected; it was not stopped."
+			return $false
+		}
+		return $true
 	}
 	$commandLine = [string]$processInfo.CommandLine
 	$hasRecordedIdentity = -not [string]::IsNullOrWhiteSpace($RecordedCommandLine) -and -not [string]::IsNullOrWhiteSpace($RecordedCreationDate)
@@ -85,13 +94,13 @@ function Stop-TrackedProcess([int]$ProcessId, [string]$ExpectedCommand, [string]
 	return $false
 }
 
-if (-not (Test-Path $StatePath)) {
+if (-not (Test-Path -LiteralPath $StatePath)) {
 	if (-not $Quiet) { Write-Host "No Jayson's Blog run record was found; services may already be stopped." }
 	exit 0
 }
 
 try {
-	$state = Get-Content $StatePath -Raw | ConvertFrom-Json
+	$state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
 } catch {
 	Write-Warning "The run record is invalid and was kept for diagnosis: $StatePath"
 	throw
@@ -108,7 +117,7 @@ $webStopped = Stop-TrackedProcess $webPid "@jayson-blog/web" ([string]$state.Web
 if (-not ($apiStopped -and $webStopped)) {
 	throw "Could not stop all tracked blog processes; state was kept at $StatePath."
 }
-Remove-Item $StatePath -Force -ErrorAction Stop
+Remove-Item -LiteralPath $StatePath -Force -ErrorAction Stop
 if (Test-Path -LiteralPath $StatePath) { throw "Could not remove the blog run record; state was kept at $StatePath." }
 
 if (-not $Quiet) { Write-Host "Jayson's Blog stopped." -ForegroundColor Green }

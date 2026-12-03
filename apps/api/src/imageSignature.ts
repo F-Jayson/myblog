@@ -18,8 +18,20 @@ export function sniffImageMime(buffer: Buffer): string {
 	if (buffer.length >= 6 && buffer.toString("ascii", 0, 6) === "GIF89a") return "image/gif";
 	if (buffer.length >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") return "image/webp";
 	if (buffer.length >= 12 && buffer.toString("ascii", 4, 8) === "ftyp") {
-		const brand = buffer.toString("ascii", 8, 12);
-		if (brand === "avif" || brand === "avis") return "image/avif";
+		// libheif 等编码器会把 mif1/msf1 写成 major_brand，把 avif/avis 放在 compatible brands 里，
+		// 只认 major_brand 会误删合法 AVIF，因此 major_brand 与 compatible brands 都要看。
+		const isAvifBrand = (offset: number) => {
+			const brand = buffer.toString("ascii", offset, offset + 4);
+			return brand === "avif" || brand === "avis";
+		};
+		const boxSize = buffer.readUInt32BE(0);
+		// boxSize 为 0 或小于头长度时按「整个已读缓冲」处理：测试与真实文件都可能给出
+		// 只含 ftyp 头的极短缓冲，这时的可读范围就是缓冲本身。
+		const boxEnd = boxSize >= 12 ? Math.min(boxSize, buffer.length) : buffer.length;
+		if (isAvifBrand(8)) return "image/avif";
+		for (let offset = 16; offset + 4 <= boxEnd; offset += 4) {
+			if (isAvifBrand(offset)) return "image/avif";
+		}
 	}
 	return "";
 }
@@ -42,9 +54,15 @@ export async function promoteStoredImage(filePath: string, filename: string): Pr
 	const handle = await open(filePath, "r");
 	let mime = "";
 	try {
-		const header = Buffer.alloc(16);
-		await handle.read(header, 0, header.length, 0);
-		mime = sniffImageMime(header);
+		const header = Buffer.alloc(32);
+		// FileHandle.read 不保证一次读满，短读会让合法图片被判定为非图片后删除，必须循环读
+		let filled = 0;
+		while (filled < header.length) {
+			const { bytesRead } = await handle.read(header, filled, header.length - filled, filled);
+			if (bytesRead <= 0) break;
+			filled += bytesRead;
+		}
+		mime = sniffImageMime(header.subarray(0, filled));
 	} finally {
 		await handle.close();
 	}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import {
 	ArrowLeft,
@@ -56,43 +56,66 @@ export default function KnowledgeAuthorizePage() {
 	const [resultState, setResultState] = useState<"approved" | "denied" | null>(null);
 	const [submitError, setSubmitError] = useState<string | null>(null);
 
+	// 每次查询分配递增序号：连续查询时先发出的请求可能后返回，
+	// 只有最新一次查询的响应可以写入状态，避免展示与授权操作指向错误的请求
+	const requestSeqRef = useRef(0);
+
 	// 1. 查询设备请求（kbRequest 会校验 res.ok，4xx/5xx 会 throw 走 catch）
 	const fetchDeviceRequest = useCallback(async (code: string) => {
 		if (!code) return;
+		const seq = ++requestSeqRef.current;
 		setDeviceLoading(true);
 		setDeviceError(null);
 		try {
 			const data = await kbApi.getAgentDeviceRequest(code);
+			if (seq !== requestSeqRef.current) return;
 			// 记录本次查询对应的配对码：提交时必须以它为准，
 			// 避免用户查询 A 码后修改输入框未重新查询、却批准了 B 码（授权对象错配）
-			setDeviceInfo({ ...data, userCode: code });
-			// 默认勾选请求中请求的非敏感 scope：只能授予客户端申请过的权限
-			const requested = Array.isArray(data.requestedScopes) ? data.requestedScopes : [];
-			const defaultSelected = requested.filter(
-				(s) => SCOPES_CONFIG.some((c) => c.id === s) && !SCOPES_CONFIG.find((c) => c.id === s)?.sensitive,
-			);
-			setSelectedScopes(defaultSelected.length > 0 ? defaultSelected : ["kb:read"]);
+			// 同时把字段归一化后写回状态：下游渲染直接调用 requestedScopes.includes，
+			// 状态里的类型必须可信，不能依赖接口一定返回数组
+			const requested = Array.isArray(data?.requestedScopes) ? data.requestedScopes : [];
+			setDeviceInfo({
+				...data,
+				userCode: code,
+				clientName: data?.clientName ?? "",
+				status: data?.status ?? "",
+				expiresAt: data?.expiresAt ?? "",
+				requestedScopes: requested,
+			});
+			// 默认勾选客户端申请过的非敏感 scope；不追加任何客户端未申请的权限
+			const defaultSelected = requested.filter((s) => {
+				const conf = SCOPES_CONFIG.find((c) => c.id === s);
+				return Boolean(conf) && !conf?.sensitive;
+			});
+			setSelectedScopes(defaultSelected);
 		} catch (err) {
+			if (seq !== requestSeqRef.current) return;
 			setDeviceError(err instanceof Error ? err.message : "请求失败");
 			setDeviceInfo(null);
 		} finally {
-			setDeviceLoading(false);
+			if (seq === requestSeqRef.current) setDeviceLoading(false);
 		}
 	}, []);
 
 	useEffect(() => {
-		if (initialUserCode && initialUserCode !== userCode) {
-			// URL 中的配对码变化时同步回输入框，避免"显示旧码、请求新码"的错位
-			setUserCode(initialUserCode);
-		}
 		if (initialUserCode) {
+			// 用函数式更新读取最新输入值：effect 不应该依赖 userCode，
+			// 否则用户每敲一个字都会重跑查询
+			setUserCode((prev) => (prev === initialUserCode ? prev : initialUserCode));
 			fetchDeviceRequest(initialUserCode);
 		}
 	}, [initialUserCode, fetchDeviceRequest]);
 
 	// 2. 加载用户的知识库列表
 	useEffect(() => {
-		if (!user) return;
+		if (!user) {
+			// 登出后必须清空：否则上一位用户的知识库名称仍会留在页面上，
+			// 且 selectedLibIds 会被带进下一次登录的授权提交
+			setLibraries([]);
+			setSelectedLibIds([]);
+			setLibrariesError(null);
+			return;
+		}
 		let active = true;
 		setLibrariesError(null);
 		setSelectedLibIds([]);
@@ -132,12 +155,32 @@ export default function KnowledgeAuthorizePage() {
 			setSubmitError("配对码已修改，请先重新查询后再授权");
 			return;
 		}
+		// 已处理 / 已失效的请求不该继续走审批：后端虽然也会拒绝，
+		// 但提前拦下才能给出明确提示，而不是把后端的协议级错误直接抛给用户
+		if (deviceInfo.status && deviceInfo.status !== "pending") {
+			setSubmitError("该配对码已处理或已失效，请让客户端重新发起授权");
+			return;
+		}
+		if (deviceInfo.expiresAt) {
+			const expiresAt = new Date(deviceInfo.expiresAt).getTime();
+			if (Number.isFinite(expiresAt) && expiresAt < Date.now()) {
+				setSubmitError("该授权请求已过期，请让客户端重新发起");
+				return;
+			}
+		}
 		if (selectedLibIds.length === 0) {
 			setSubmitError("请至少勾选一个知识库");
 			return;
 		}
 		if (selectedScopes.length === 0) {
 			setSubmitError("请至少勾选一项权限");
+			return;
+		}
+		// 兜底：授予的权限必须落在客户端申请的范围内，
+		// 避免状态被其它路径写脏后把客户端未申请的权限发出去
+		const grantedScopes = selectedScopes.filter((s) => deviceInfo.requestedScopes.includes(s));
+		if (grantedScopes.length === 0) {
+			setSubmitError("至少需要授予一项客户端申请过的权限");
 			return;
 		}
 
@@ -147,7 +190,7 @@ export default function KnowledgeAuthorizePage() {
 			await kbApi.approveAgentDeviceRequest({
 				userCode: approvedCode,
 				allowedLibraryIds: selectedLibIds,
-				grantedScopes: selectedScopes,
+				grantedScopes,
 				expiresInDays,
 			});
 			setResultState("approved");
@@ -160,8 +203,17 @@ export default function KnowledgeAuthorizePage() {
 
 	// 4. 提交拒绝（同样以查询到的配对码为准）
 	const handleDeny = async () => {
+		if (!user) {
+			openAuth("login");
+			return;
+		}
 		if (!deviceInfo) {
 			setSubmitError("请先查询配对码对应的连接请求");
+			return;
+		}
+		if (deviceInfo.userCode !== userCode.trim()) {
+			// 与批准保持一致：输入框被改过就必须重新查询，避免拒绝掉另一个配对码
+			setSubmitError("配对码已修改，请先重新查询后再操作");
 			return;
 		}
 		setSubmitting(true);
@@ -197,8 +249,8 @@ export default function KnowledgeAuthorizePage() {
 					</div>
 				</div>
 
-				{/* 结果状态卡片 */}
-				{resultState === "approved" ? (
+				{/* 结果状态卡片：三种结果互斥，用独立分支代替嵌套三元 */}
+				{resultState === "approved" && (
 					<div style={{ textAlign: "center", padding: "2.5rem 1rem" }}>
 						<CheckCircle2 className="w-16 h-16 text-success" style={{ margin: "0 auto 1rem auto" }} />
 						<h2 style={{ fontSize: "1.25rem", fontWeight: 700, marginBottom: "0.5rem" }}>授权成功！</h2>
@@ -209,7 +261,8 @@ export default function KnowledgeAuthorizePage() {
 							进入我的知识库
 						</Link>
 					</div>
-				) : resultState === "denied" ? (
+				)}
+				{resultState === "denied" && (
 					<div style={{ textAlign: "center", padding: "2.5rem 1rem" }}>
 						<XCircle className="w-16 h-16 text-error" style={{ margin: "0 auto 1rem auto" }} />
 						<h2 style={{ fontSize: "1.25rem", fontWeight: 700, marginBottom: "0.5rem" }}>已拒绝授权</h2>
@@ -220,7 +273,8 @@ export default function KnowledgeAuthorizePage() {
 							返回知识库
 						</Link>
 					</div>
-				) : (
+				)}
+				{resultState === null && (
 					<>
 						{/* 登录检查 */}
 						{!user && (
@@ -394,11 +448,11 @@ export default function KnowledgeAuthorizePage() {
 														checked={checked}
 														disabled={!requested}
 														onChange={(e) => {
-															if (e.target.checked) {
-																setSelectedScopes([...selectedScopes, scope.id]);
-															} else {
-																setSelectedScopes(selectedScopes.filter((s) => s !== scope.id));
-															}
+															setSelectedScopes((prev) => {
+																if (!e.target.checked) return prev.filter((s) => s !== scope.id);
+																// 防止重复点击把同一 scope 写两次
+																return prev.includes(scope.id) ? prev : [...prev, scope.id];
+															});
 														}}
 													/>
 													<div style={{ flex: 1 }}>
@@ -463,7 +517,7 @@ export default function KnowledgeAuthorizePage() {
 									<button
 										type="button"
 										className="kb-btn kb-btn-primary kb-btn-sm"
-										disabled={submitting || !user}
+										disabled={submitting}
 										onClick={handleApprove}
 									>
 										{submitting ? "正在授权..." : "确认并批准授权"}

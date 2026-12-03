@@ -115,7 +115,13 @@ export function formatBytes(bytes: number): string {
 		value /= 1024;
 		unit += 1;
 	}
-	const digits = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+	let digits = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+	// 1023.5 这类值四舍五入后会变成 1024，必须再进一位，否则界面上出现「1024 KB」这种非法读数。
+	if (Number(value.toFixed(digits)) >= 1024 && unit < BYTE_UNITS.length - 1) {
+		value /= 1024;
+		unit += 1;
+		digits = 0;
+	}
 	return `${Number(value.toFixed(digits))} ${BYTE_UNITS[unit]}`;
 }
 
@@ -136,9 +142,14 @@ export function formatBytesPerSecond(bytes: number): string {
 	}
 	// 输入是整数字节，除以 1024 的倍数在二进制浮点里是精确的，Number.isInteger 判定可靠；
 	// 不整除时只留一位小数，避免 9.999999 这种毛刺出现在界面上。
-	let shown: number;
-	if (unit === 0) shown = Math.round(value);
-	else shown = Number.isInteger(value) ? value : Number(value.toFixed(1));
+	const render = (): number => (unit === 0 ? Math.round(value) : Number.isInteger(value) ? value : Number(value.toFixed(1)));
+	let shown = render();
+	// 同 formatBytes：999.95 KiB/s 会被渲染成 1024，需要进位成 1 MiB/s。
+	if (unit > 0 && shown >= 1024 && unit < RATE_UNITS.length - 1) {
+		value /= 1024;
+		unit += 1;
+		shown = render();
+	}
 	return `${shown} ${RATE_UNITS[unit]}`;
 }
 

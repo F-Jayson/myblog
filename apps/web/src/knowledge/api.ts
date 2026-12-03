@@ -2,6 +2,7 @@ import type {
 	AttachmentSummary,
 	DocumentDetail,
 	KbAccessMode,
+	KbAgentConnectionItem,
 	KbCommentItem,
 	KbDocumentAccessItem,
 	KbDocumentKind,
@@ -19,9 +20,13 @@ import type {
 	TrashedDocumentItem,
 	TreeNode,
 } from "./types";
+// 令牌 key 复用站点唯一的定义（apps/web/src/api.ts 中 export），避免第二份 "site-user-token"
+import { USER_TOKEN_KEY } from "../api";
 
 const API_ORIGIN = (import.meta.env.VITE_API_ORIGIN ?? "").trim().replace(/\/+$/u, "");
-const USER_TOKEN_KEY = "site-user-token";
+// 超时口径与 apps/web/src/api.ts 保持一致：普通请求 15s，上传 120s
+const KB_REQUEST_TIMEOUT_MS = 15_000;
+const KB_UPLOAD_TIMEOUT_MS = 120_000;
 
 function authHeaders(headers?: HeadersInit): Headers {
 	const result = new Headers(headers);
@@ -66,21 +71,50 @@ async function kbRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 		body = JSON.stringify(body);
 	}
 
-	const response = await fetch(`${API_ORIGIN}${path}`, {
-		...init,
-		headers,
-		body,
-	});
+	// [431] 原实现直接 await fetch：既没有超时，网络层异常（断网/DNS/上传中断）也不会被
+	// 包装成 KbApiError，调用方统一按 KbApiError 分支处理时抓不到。这里对齐 src/api.ts 的做法。
+	const isUpload = typeof FormData !== "undefined" && body instanceof FormData;
+	const controller = new AbortController();
+	const timer = window.setTimeout(
+		() => controller.abort(),
+		isUpload ? KB_UPLOAD_TIMEOUT_MS : KB_REQUEST_TIMEOUT_MS,
+	);
 
-	const text = await response.text();
-	let payload: any = null;
+	let response: Response;
+	let text: string;
+	try {
+		response = await fetch(`${API_ORIGIN}${path}`, {
+			...init,
+			headers,
+			body,
+			signal: init.signal ?? controller.signal,
+		});
+		text = await response.text();
+	} catch (error) {
+		if (controller.signal.aborted) {
+			throw new KbApiError(0, "TIMEOUT", isUpload ? "上传超时，请稍后重试" : "请求超时，请稍后重试", error);
+		}
+		throw new KbApiError(0, "NETWORK_ERROR", error instanceof Error ? error.message : "网络请求失败", error);
+	} finally {
+		window.clearTimeout(timer);
+	}
+
+	// 响应体只有解析后才知道形状：这里先保持 unknown，禁止 any 一路流到调用方，
+	// 只在错误分支里按字段名收窄，成功分支用一次显式断言交给上层声明的 T。
+	let payload: unknown = null;
 	if (text) {
 		try { payload = JSON.parse(text); } catch { payload = text; }
 	}
 
 	if (!response.ok) {
-		const code = payload?.error || `HTTP_${response.status}`;
-		const message = payload?.message || payload?.error || response.statusText;
+		const body = (payload !== null && typeof payload === "object" ? payload : {}) as {
+			error?: unknown;
+			message?: unknown;
+		};
+		const codeRaw = typeof body.error === "string" ? body.error : "";
+		const messageRaw = typeof body.message === "string" ? body.message : "";
+		const code = codeRaw || `HTTP_${response.status}`;
+		const message = messageRaw || codeRaw || response.statusText;
 		throw new KbApiError(response.status, code, message, payload);
 	}
 
@@ -366,7 +400,7 @@ export const kbApi = {
 			document: DocumentDetail;
 			library: LibrarySummary;
 			includeDescendants: boolean;
-		}>(`/api/knowledge/shared/${token}`);
+		}>(`/api/knowledge/shared/${encodeURIComponent(token)}`);
 	},
 
 	async addComment(
@@ -452,16 +486,8 @@ export const kbApi = {
 		});
 	},
 
-	async listAgentConnections(): Promise<Array<{
-		id: number;
-		clientName: string;
-		scopes: string[];
-		allowedLibraryIds: number[];
-		expiresAt: string;
-		lastUsedAt: string | null;
-		createdAt: string;
-	}>> {
-		const res = await kbRequest<{ connections: any[] }>("/api/knowledge/agent/connections");
+	async listAgentConnections(): Promise<KbAgentConnectionItem[]> {
+		const res = await kbRequest<{ connections: KbAgentConnectionItem[] }>("/api/knowledge/agent/connections");
 		return res.connections;
 	},
 

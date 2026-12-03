@@ -23,8 +23,16 @@ export class LoginThrottle {
 		this.store(this.accountHits, accountKey, accountAttempts);
 		this.store(this.addressHits, addressKey, addressAttempts);
 		if (this.accountHits.size + this.addressHits.size > 2048) this.sweep(now);
-		if (accountAttempts.length >= ACCOUNT_LIMIT) return { allowed: false, retryAfterSeconds: this.retryAfter(accountAttempts, now) };
-		if (addressAttempts.length >= ADDRESS_LIMIT) return { allowed: false, retryAfterSeconds: this.retryAfter(addressAttempts, now) };
+		const accountBlocked = accountAttempts.length >= ACCOUNT_LIMIT;
+		const addressBlocked = addressAttempts.length >= ADDRESS_LIMIT;
+		if (accountBlocked || addressBlocked) {
+			// 账号与地址可能同时命中，取两者中解锁更晚的那个，避免客户端提前重试。
+			const retry = Math.max(
+				accountBlocked ? this.retryAfter(accountAttempts, ACCOUNT_LIMIT, now) : 0,
+				addressBlocked ? this.retryAfter(addressAttempts, ADDRESS_LIMIT, now) : 0,
+			);
+			return { allowed: false, retryAfterSeconds: retry };
+		}
 		return { allowed: true };
 	}
 
@@ -67,9 +75,14 @@ export class LoginThrottle {
 		return hits.filter((at) => now - at < WINDOW_MS);
 	}
 
-	private retryAfter(hits: number[], now: number) {
-		const oldest = hits[0] ?? now;
-		return Math.max(1, Math.ceil((WINDOW_MS - (now - oldest)) / 1000));
+	/**
+	 * 解锁条件是窗口内剩余次数小于 limit，也就是最前面 hits.length - limit + 1 条
+	 * 失败记录都滑出窗口；这批记录里最后过期的是 hits[hits.length - limit]。
+	 */
+	private retryAfter(hits: number[], limit: number, now: number) {
+		const index = Math.max(0, hits.length - limit);
+		const target = hits[index] ?? now;
+		return Math.max(1, Math.ceil((WINDOW_MS - (now - target)) / 1000));
 	}
 }
 

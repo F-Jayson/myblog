@@ -96,6 +96,12 @@ export interface KbGrantPayload {
 	grantId: number;
 	userId: number;
 	scopes: KbScope[];
+	/**
+	 * 授权范围限定在哪些库。必须是非空数组：空数组不表示「全部库」。
+	 * 设备授权入口用 `z.array(...).min(1)` 拒绝空列表；acl 与远程 MCP
+	 * 都按白名单判定，不在列表中的库一律拒绝。
+	 * 若将来要支持「全部库」占位，请显式改成可选字段，不要在仓库里塞空数组。
+	 */
 	allowedLibraryIds: number[];
 }
 
@@ -249,7 +255,7 @@ export interface KbDocumentAccessItem {
 	username: string;
 	nickname: string;
 	avatar: string;
-	role: "editor" | "commenter" | "viewer";
+	role: Exclude<KbMemberRole, "manager">;
 	createdAt: string;
 }
 
@@ -257,6 +263,11 @@ export interface KbShareLinkItem {
 	id: number;
 	libraryId: number;
 	targetDocumentId: number | null;
+	/**
+	 * 明文 token 只在「创建分享链接」的那一次响应里返回（service.ts:1253-1258），
+	 * 之后 listDocumentShareLinks 等列表接口一律不回传，库里也只存哈希。
+	 * 所以本字段是可选的：带 token 的对象只能来自创建分支，不可持久化/复用。
+	 */
 	token?: string;
 	expiresAt: string | null;
 	revokedAt: string | null;

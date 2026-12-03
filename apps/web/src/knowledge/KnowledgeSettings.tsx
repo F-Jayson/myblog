@@ -6,12 +6,8 @@ import {
 	BookOpen,
 	Bot,
 	Check,
-	Clock,
-	Database,
 	FileText,
-	Globe,
 	HardDrive,
-	Lock,
 	RefreshCw,
 	RotateCcw,
 	Save,
@@ -22,8 +18,7 @@ import {
 	Users,
 	UserX,
 } from "lucide-react";
-import { useAuth } from "../auth";
-import { kbApi, KbApiError } from "./api";
+import { kbApi } from "./api";
 import "./knowledge.css";
 import type {
 	KbMemberItem,
@@ -34,10 +29,16 @@ import type {
 	TrashedDocumentItem,
 } from "./types";
 
+// 配额进度条的告警配色：三档阈值集中在一处，避免 JSX 里叠三元
+function quotaBarColor(percent: number): string {
+	if (percent > 90) return "#ef4444";
+	if (percent > 70) return "#f59e0b";
+	return "var(--primary)";
+}
+
 export default function KnowledgeSettings() {
 	const { libraryId: paramId } = useParams<{ libraryId: string }>();
 	const navigate = useNavigate();
-	const { user } = useAuth();
 	const libraryId = Number(paramId);
 
 	const [library, setLibrary] = useState<LibrarySummary | null>(null);
@@ -46,6 +47,8 @@ export default function KnowledgeSettings() {
 	const [members, setMembers] = useState<KbMemberItem[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	// 配额/回收站/协作者等附加信息的局部失败：不影响主视图，但要能被看到
+	const [partialError, setPartialError] = useState<string | null>(null);
 
 	// 表单状态
 	const [title, setTitle] = useState("");
@@ -69,6 +72,14 @@ export default function KnowledgeSettings() {
 
 	// [452] 每次加载分配递增序号：快速切换 libraryId 时旧请求的响应必须丢弃
 	const requestIdRef = useRef(0);
+	// “保存成功”提示的定时器句柄：组件卸载或重复保存时需要清理
+	const saveSuccessTimerRef = useRef<number | null>(null);
+
+	useEffect(() => {
+		return () => {
+			if (saveSuccessTimerRef.current !== null) window.clearTimeout(saveSuccessTimerRef.current);
+		};
+	}, []);
 	const loadData = async () => {
 		const requestId = ++requestIdRef.current;
 		// [449] 非法路由参数必须结束加载态：否则页面永远停在“正在加载知识库设置...”
@@ -80,11 +91,20 @@ export default function KnowledgeSettings() {
 		setLoading(true);
 		setError(null);
 		try {
-			const [lib, quotaRes, trashRes, membersRes] = await Promise.all([
+			const [lib, quotaResult, trashResult, membersResult] = await Promise.all([
 				kbApi.getLibrary(libraryId),
-				kbApi.getQuota().catch(() => null),
-				kbApi.listTrash(libraryId).catch(() => []),
-				kbApi.listMembers(libraryId).catch(() => []),
+				kbApi.getQuota().then(
+					(value) => ({ ok: true as const, value }),
+					(reason: unknown) => ({ ok: false as const, reason }),
+				),
+				kbApi.listTrash(libraryId).then(
+					(value) => ({ ok: true as const, value }),
+					(reason: unknown) => ({ ok: false as const, reason }),
+				),
+				kbApi.listMembers(libraryId).then(
+					(value) => ({ ok: true as const, value }),
+					(reason: unknown) => ({ ok: false as const, reason }),
+				),
 			]);
 			// [452] 异步返回时用户可能已切到其它库：过期响应直接丢弃，避免数据串库
 			if (requestId !== requestIdRef.current) return;
@@ -92,9 +112,15 @@ export default function KnowledgeSettings() {
 			setTitle(lib.title);
 			setDescription(lib.description || "");
 			setVisibility(lib.visibility);
-			setQuota(quotaRes);
-			setTrashedItems(trashRes);
-			setMembers(membersRes);
+			setQuota(quotaResult.ok ? quotaResult.value : null);
+			setTrashedItems(trashResult.ok ? trashResult.value : []);
+			setMembers(membersResult.ok ? membersResult.value : []);
+			// 附加信息失败不该让整页报错，但也不能静默：否则会渲染成“没有回收站内容 / 没有协作者”
+			const failures: string[] = [];
+			if (!quotaResult.ok) failures.push("存储配额");
+			if (!trashResult.ok) failures.push("回收站");
+			if (!membersResult.ok) failures.push("协作者列表");
+			setPartialError(failures.length > 0 ? `${failures.join("、")}加载失败，请刷新页面重试。` : null);
 			await loadConnections();
 		} catch (err) {
 			if (requestId !== requestIdRef.current) return;
@@ -136,7 +162,7 @@ export default function KnowledgeSettings() {
 			await kbApi.revokeAgentConnection(id);
 			await loadConnections();
 		} catch (err) {
-			alert(err instanceof KbApiError || err instanceof Error ? err.message : "撤销失败");
+			alert(err instanceof Error ? err.message : "撤销失败");
 		} finally {
 			setRevokingConnId(null);
 		}
@@ -165,7 +191,12 @@ export default function KnowledgeSettings() {
 			// [451] 保存成功后同步本地 library：删除确认弹窗与校验都依赖 library.title
 			setLibrary((current) => (current ? { ...current, title: title.trim(), description: description.trim(), visibility } : current));
 			setSaveSuccess(true);
-			setTimeout(() => setSaveSuccess(false), 3000);
+			// 连点保存时旧的定时器必须清掉，否则它会提前把新提示关掉
+			if (saveSuccessTimerRef.current !== null) window.clearTimeout(saveSuccessTimerRef.current);
+			saveSuccessTimerRef.current = window.setTimeout(() => {
+				saveSuccessTimerRef.current = null;
+				setSaveSuccess(false);
+			}, 3000);
 		} catch (err) {
 			alert(err instanceof Error ? err.message : "保存设置失败");
 		} finally {
@@ -182,12 +213,16 @@ export default function KnowledgeSettings() {
 			return;
 		}
 		setAddingMember(true);
+		const requestId = requestIdRef.current;
 		try {
 			await kbApi.upsertMember(libraryId, uid, newRole);
 			setNewUserId("");
 			const updatedMembers = await kbApi.listMembers(libraryId);
+			// 请求期间用户可能已切到别的库：旧库的成员列表不能写进当前视图
+			if (requestId !== requestIdRef.current) return;
 			setMembers(updatedMembers);
 		} catch (err) {
+			if (requestId !== requestIdRef.current) return;
 			alert(err instanceof Error ? err.message : "添加协作者失败");
 		} finally {
 			setAddingMember(false);
@@ -197,10 +232,13 @@ export default function KnowledgeSettings() {
 	// 移除协作者
 	const handleRemoveMember = async (memberUserId: number) => {
 		if (!confirm("确定要移除该协作者吗？")) return;
+		const requestId = requestIdRef.current;
 		try {
 			await kbApi.removeMember(libraryId, memberUserId);
+			if (requestId !== requestIdRef.current) return;
 			setMembers((prev) => prev.filter((m) => m.userId !== memberUserId));
 		} catch (err) {
+			if (requestId !== requestIdRef.current) return;
 			alert(err instanceof Error ? err.message : "移除失败");
 		}
 	};
@@ -208,10 +246,13 @@ export default function KnowledgeSettings() {
 	// 恢复回收站文档
 	const handleRestoreDoc = async (docId: number) => {
 		setRestoringId(docId);
+		const requestId = requestIdRef.current;
 		try {
 			await kbApi.restoreDocument(docId);
+			if (requestId !== requestIdRef.current) return;
 			setTrashedItems((prev) => prev.filter((item) => item.id !== docId));
 		} catch (err) {
+			if (requestId !== requestIdRef.current) return;
 			alert(err instanceof Error ? err.message : "恢复文档失败");
 		} finally {
 			setRestoringId(null);
@@ -288,6 +329,16 @@ export default function KnowledgeSettings() {
 			</div>
 
 			<div style={{ display: "flex", flexDirection: "column", gap: "2rem" }}>
+				{/* 附加信息（配额/回收站/协作者）局部失败提示 */}
+				{partialError && (
+					<div className="kb-card" style={{ borderColor: "#f59e0b", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "1rem", flexWrap: "wrap" }}>
+						<span style={{ color: "#f59e0b", fontSize: "0.85rem" }} role="status">{partialError}</span>
+						<button type="button" className="kb-btn kb-btn-ghost kb-btn-xs" onClick={() => void loadData()}>
+							<RefreshCw className="w-3.5 h-3.5" />
+							重新加载
+						</button>
+					</div>
+				)}
 				{/* 1. 基本信息设置卡片 */}
 				<div className="kb-card">
 					<h2 style={{ fontSize: "1.15rem", fontWeight: 700, margin: "0 0 1.25rem 0", display: "flex", alignItems: "center", gap: "0.5rem" }}>
@@ -519,7 +570,7 @@ export default function KnowledgeSettings() {
 									className="kb-progress-bar-inner"
 									style={{
 										width: `${quotaPercent}%`,
-										backgroundColor: quotaPercent > 90 ? "#ef4444" : quotaPercent > 70 ? "#f59e0b" : "var(--primary)",
+										backgroundColor: quotaBarColor(quotaPercent),
 									}}
 								/>
 							</div>
@@ -697,12 +748,26 @@ export default function KnowledgeSettings() {
 
 			{/* 删除确认弹窗 */}
 			{deleteModalOpen && (
-				<div className="kb-modal-backdrop">
-					<div className="kb-modal-box">
-						<h3 className="kb-modal-title" style={{ color: "#ef4444" }}>
-							<AlertTriangle className="w-6 h-6" />
-							确认删除知识库？
-						</h3>
+				<div
+					className="kb-modal-overlay"
+					role="presentation"
+					onClick={() => {
+						if (!deleting) setDeleteModalOpen(false);
+					}}
+				>
+					<div
+						className="kb-modal-card"
+						role="dialog"
+						aria-modal="true"
+						aria-labelledby="kb-delete-title"
+						onClick={(event) => event.stopPropagation()}
+					>
+						<div className="kb-modal-header">
+							<h3 className="kb-modal-title" id="kb-delete-title" style={{ color: "#ef4444" }}>
+								<AlertTriangle className="w-6 h-6" />
+								确认删除知识库？
+							</h3>
+						</div>
 						<p style={{ fontSize: "0.875rem", color: "var(--muted-text)", lineHeight: 1.6 }}>
 							此操作将软删除知识库 <strong>{library.title}</strong>。为防止误删，请输入当前知识库的完整名称以确认：
 						</p>
@@ -732,7 +797,7 @@ export default function KnowledgeSettings() {
 								disabled={deleting || deleteConfirmTitle.trim() !== library.title}
 								onClick={handleDeleteLibrary}
 							>
-								{deleting ? "正在删除..." : "确认永久删除"}
+								{deleting ? "正在删除..." : "确认移入回收站"}
 							</button>
 						</div>
 					</div>

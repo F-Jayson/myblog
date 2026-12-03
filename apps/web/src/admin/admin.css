@@ -18,15 +18,15 @@
   --fa-ink: #14344b;
   --fa-text: #14344b;
   --fa-muted: #5c7488;
-  --fa-soft: #8397a6;
+  --fa-soft: #63768a;
   --fa-line: #e2e9ef;
   --fa-line-strong: #cfdae3;
 
   /* --- Accents ---------------------------------------------------------- */
-  --fa-primary: #0891b2;
+  --fa-primary: #0c7a96;
   --fa-primary-strong: #0e7490;
   --fa-primary-soft: #e8f6fa;
-  --fa-primary-ring: rgb(8 145 178 / 0.16);
+  --fa-primary-ring: rgb(12 122 150 / 0.16);
   --fa-accent: #10b981;
   --fa-success: #0c8765;
   --fa-success-bg: #e7f7f0;
@@ -2432,6 +2432,10 @@
 .fa-switch.is-on span {
   transform: translateX(0.95rem);
 }
+.fa-switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 /* [11] 不用 !important：否则 1024px 断点里的宽度覆写永远无法生效 */
 .fa-sort-input {
   width: 4.5rem;
@@ -2849,12 +2853,11 @@
   .fa-editor-split .fa-markdown-preview {
     min-height: 24rem;
   }
-  .fa-audit-filters, .fa-audit-filters.is-group {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  /* [8] 下面几条只在文件末尾的补丁断点里声明，因为 .fa-audit-filters /
+     .fa-audit-actions / .fa-audit-group-head 的基础规则写在 3419-3496，同特异性下
+     会把这里压掉。只保留基础规则没有声明的属性。 */
   .fa-audit-search { grid-column: 1 / -1; }
-  .fa-audit-actions { grid-column: 1 / -1; justify-content: flex-start; }
-  .fa-audit-group-head { grid-template-columns: 1.5rem minmax(10rem, 1fr) minmax(7rem, 0.8fr) auto; }
+  .fa-audit-actions { grid-column: 1 / -1; }
   .fa-audit-group-head > .fa-audit-location { display: none; }
 }
 
@@ -2935,15 +2938,13 @@
   .fa-login-visual {
     display: none;
   }
-  .fa-managed-link-row { grid-template-columns: 1fr 1fr; }
   .fa-managed-link-row .fa-upload-button, .fa-managed-link-row button { grid-column: auto; }
-  .fa-managed-link-description { grid-column: 1 / -1; }
   .fa-feedback-toolbar { align-items: stretch; flex-direction: column; }
   .fa-feedback-toolbar .fa-search { min-width: 0; }
-  .fa-feedback-subject { width: 18rem; }
-  .fa-feedback-detail-meta time { width: 100%; margin-left: 0; }
   .fa-feedback-dialog-footer { align-items: stretch; flex-direction: column; }
-  .fa-feedback-detail-list > div { grid-template-columns: 1fr; gap: var(--fa-space-1); }
+  /* [8] .fa-managed-link-row / .fa-feedback-subject / .fa-feedback-detail-meta time /
+     .fa-feedback-detail-list > div 的同名基础规则在 3703-3720，会压掉这里的声明，
+     因此改到文件末尾的补丁断点里声明。 */
 
   /* Turn data tables into readable cards whenever the mobile navigation is active. */
   .fa-table-wrap {
@@ -3001,19 +3002,19 @@
   }
   /* [12] 通用标签只适用于“状态/分类/浏览/更新”列结构的文章表；
      其余表格列语义不同，按类名单独声明，避免账号/用户/网盘/反馈表被贴错标签 */
-  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table) tbody tr td:nth-child(2)::before {
+  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table):not(.fa-user-space-table) tbody tr td:nth-child(2)::before {
     content: "状态";
   }
-  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table) tbody tr td:nth-child(3)::before {
+  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table):not(.fa-user-space-table) tbody tr td:nth-child(3)::before {
     content: "分类";
   }
-  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table) tbody tr td:nth-child(4)::before {
+  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table):not(.fa-user-space-table) tbody tr td:nth-child(4)::before {
     content: "浏览";
   }
-  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table) tbody tr td:nth-child(5)::before {
+  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table):not(.fa-user-space-table) tbody tr td:nth-child(5)::before {
     content: "更新";
   }
-  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table) tbody tr td:nth-child(6) {
+  .fa-table:not(.fa-history-table):not(.fa-accounts-table):not(.fa-users-table):not(.fa-drive-table):not(.fa-feedback-table):not(.fa-user-space-table) tbody tr td:nth-child(6) {
     grid-column: 1 / -1;
     justify-content: flex-end;
   }
@@ -3021,11 +3022,19 @@
   .fa-accounts-table tbody tr td:nth-child(2)::before { content: "角色"; }
   .fa-accounts-table tbody tr td:nth-child(3)::before { content: "状态"; }
   .fa-accounts-table tbody tr td:nth-child(4)::before { content: "创建时间"; }
+  .fa-accounts-table tbody tr td:nth-child(5)::before { content: "最近登录"; }
   /* 用户表：用户/邮箱/评论/知识库/状态/注册时间/操作 */
   .fa-users-table tbody tr td:nth-child(2)::before { content: "邮箱"; }
   .fa-users-table tbody tr td:nth-child(3)::before { content: "评论"; }
   .fa-users-table tbody tr td:nth-child(4)::before { content: "知识库"; }
   .fa-users-table tbody tr td:nth-child(5)::before { content: "状态"; }
+  .fa-users-table tbody tr td:nth-child(6)::before { content: "注册时间"; }
+  /* 用户空间表：用户/存储位置/已用空间/分类占用/状态/注册时间/操作 */
+  .fa-user-space-table tbody tr td:nth-child(2)::before { content: "存储位置"; }
+  .fa-user-space-table tbody tr td:nth-child(3)::before { content: "已用空间"; }
+  .fa-user-space-table tbody tr td:nth-child(4)::before { content: "分类占用"; }
+  .fa-user-space-table tbody tr td:nth-child(5)::before { content: "状态"; }
+  .fa-user-space-table tbody tr td:nth-child(6)::before { content: "注册时间"; }
   /* 网盘表：文件/大小/下载次数/上传时间/操作 */
   .fa-drive-table tbody tr td:nth-child(2)::before { content: "大小"; }
   .fa-drive-table tbody tr td:nth-child(3)::before { content: "下载次数"; }
@@ -3896,4 +3905,50 @@
   font-size: 0.72rem;
   font-weight: 600;
   vertical-align: middle;
+}
+
+/* --------------------------------------------------------------------------
+   [8] 断点补丁。上面的 1280 / 1024 两个断点写在 .fa-audit-filters /
+   .fa-audit-filters.is-group / .fa-audit-actions / .fa-audit-group-head /
+   .fa-managed-link-row / .fa-feedback-subject / .fa-feedback-detail-meta time /
+   .fa-feedback-detail-list > div 的基础规则之前，同特异性下断点里的声明被后面的
+   基础规则覆盖，这两档重排从未生效。这里按同样宽度重新声明一次，并用
+   min-width: 769px 限定，避免压掉 768 档的单列布局。
+   -------------------------------------------------------------------------- */
+@media (min-width: 769px) and (max-width: 1280px) {
+  .fa-audit-filters,
+  .fa-audit-filters.is-group {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .fa-audit-actions {
+    justify-content: flex-start;
+  }
+  .fa-audit-group-head {
+    grid-template-columns: 1.5rem minmax(10rem, 1fr) minmax(7rem, 0.8fr) auto;
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1024px) {
+  .fa-managed-link-row {
+    grid-template-columns: 1fr 1fr;
+  }
+  .fa-feedback-subject {
+    width: 18rem;
+  }
+  .fa-feedback-detail-meta time {
+    width: 100%;
+    margin-left: 0;
+  }
+  .fa-feedback-detail-list > div {
+    grid-template-columns: 1fr;
+    gap: var(--fa-space-1);
+  }
+}
+
+/* [13] 保存中的进度条靠 fa-drive-save 闪烁表达进度，减少动态效果时一并停掉。
+   本块必须排在 .fa-drive-progress.is-saving > span 之后，否则会被它压掉。 */
+@media (prefers-reduced-motion: reduce) {
+  .fa-drive-progress.is-saving > span {
+    animation: none;
+  }
 }

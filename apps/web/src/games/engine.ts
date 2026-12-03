@@ -46,7 +46,11 @@ export function createSnake(width = 16, height = 16, random: () => number = Math
 }
 
 export function queueSnakeDirection(state: SnakeState, direction: GameDirection): SnakeState {
-	if (!state.alive || opposite[state.queued] === direction) return state;
+	// [243] 同向直接返回原对象，避免无意义的状态更新与重渲染
+	if (!state.alive || direction === state.queued) return state;
+	// [243] 只和 queued 比较无法防止同一 tick 内两次转向形成掉头：
+	// 实际移动方向 state.direction 也必须一起判断。
+	if (opposite[state.queued] === direction || opposite[state.direction] === direction) return state;
 	return { ...state, queued: direction };
 }
 
@@ -74,8 +78,10 @@ export function stepSnake(state: SnakeState, random: () => number = Math.random)
 export type Board = number[][];
 export type Combine = (left: number, right: number) => number | null;
 
+const BOARD_SIZE = 4;
+
 function emptyBoard(): Board {
-	return Array.from({ length: 4 }, () => [0, 0, 0, 0]);
+	return Array.from({ length: BOARD_SIZE }, () => Array.from({ length: BOARD_SIZE }, () => 0));
 }
 
 function transpose(board: Board): Board {
@@ -90,7 +96,8 @@ function slideLine(line: number[], combine: Combine) {
 		const current = tiles[index] ?? 0;
 		const following = tiles[index + 1];
 		const merged = following === undefined ? null : combine(current, following);
-		if (merged) {
+		// [244] Combine 的返回类型是 number | null，真值判断会把合法的 0 当成「不合并」
+		if (merged !== null) {
 			next.push(merged);
 			gained += merged;
 			index += 1;
@@ -147,8 +154,8 @@ export function hasMoves(board: Board, combine: Combine) {
 	for (let y = 0; y < board.length; y += 1) {
 		for (let x = 0; x < board[y].length; x += 1) {
 			const value = board[y][x] ?? 0;
-			if (x + 1 < board[y].length && combine(value, board[y][x + 1] ?? 0)) return true;
-			if (y + 1 < board.length && combine(value, board[y + 1]?.[x] ?? 0)) return true;
+			if (x + 1 < board[y].length && combine(value, board[y][x + 1] ?? 0) !== null) return true;
+			if (y + 1 < board.length && combine(value, board[y + 1]?.[x] ?? 0) !== null) return true;
 		}
 	}
 	return false;
@@ -159,12 +166,6 @@ export function createBoard(spawnValue: (random: () => number) => number, random
 	board = spawnTile(board, spawnValue(random), random);
 	board = spawnTile(board, spawnValue(random), random);
 	return board;
-}
-
-export function moveBoard(board: Board, direction: GameDirection, combine: Combine, spawnValue: (random: () => number) => number, random: () => number = Math.random) {
-	const slid = slideBoard(board, direction, combine);
-	if (!slid.moved) return { board, scoreGained: 0, moved: false };
-	return { board: spawnTile(slid.board, spawnValue(random), random), scoreGained: slid.gained, moved: true };
 }
 
 export type NumberTile = {
@@ -208,7 +209,7 @@ function placeOnAxis(direction: GameDirection, line: number, pos: number, size: 
 }
 
 export function moveTiles(tiles: NumberTile[], direction: GameDirection, combine: Combine, spawnValue: (random: () => number) => number, random: () => number = Math.random) {
-	const size = 4;
+	const size = BOARD_SIZE;
 	const active = tiles.filter((tile) => !tile.ghost);
 	const lines: Array<Array<NumberTile & { line: number; pos: number }>> = Array.from({ length: size }, () => []);
 	for (const tile of active) {
@@ -226,7 +227,8 @@ export function moveTiles(tiles: NumberTile[], direction: GameDirection, combine
 			if (!current) continue;
 			const following = lineTiles[index + 1];
 			const merged = following ? combine(current.value, following.value) : null;
-			if (following && merged) {
+			// [244] 同上：0 是合法合并结果，必须显式判断 null
+			if (following && merged !== null) {
 				const spot = placeOnAxis(direction, current.line, pos, size);
 				if (current.row !== spot.row || current.col !== spot.col || following.row !== spot.row || following.col !== spot.col) moved = true;
 				next.push({ ...current, ...spot, value: merged, pop: true, fresh: false, ghost: false });

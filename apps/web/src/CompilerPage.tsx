@@ -51,6 +51,15 @@ const LANGUAGES: LanguageDefinition[] = [
 const languageMap = new Map(LANGUAGES.map((language) => [language.key, language]));
 const lineHeight = 1.55;
 
+// [340] keywords/builtins 是静态数据，按语言预计算一次：highlightLine 是逐行调用的，
+// 每行都重建两个 Set 会让分配次数随文件行数线性增长（每次按键都全量重跑）。
+const highlightTables: Map<string, { keywords: Set<string>; builtins: Set<string> }> = new Map(
+	LANGUAGES.map((language) => [language.key, {
+		keywords: new Set(language.key === "sql" ? language.keywords.map((word) => word.toLowerCase()) : language.keywords),
+		builtins: new Set(language.builtins ?? []),
+	}]),
+);
+
 function escapeHtml(value: string) {
 	return value.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;").replace(/"/gu, "&quot;").replace(/'/gu, "&#039;");
 }
@@ -60,8 +69,9 @@ function spanToken(kind: string, value: string) {
 }
 
 function highlightLine(line: string, language: LanguageDefinition) {
-	const keywords = new Set(language.keywords.map((word) => language.key === "sql" ? word.toLowerCase() : word));
-	const builtins = new Set(language.builtins ?? []);
+	const table = highlightTables.get(language.key);
+	const keywords = table ? table.keywords : new Set<string>();
+	const builtins = table ? table.builtins : new Set<string>();
 	const sql = language.key === "sql";
 	const commentStarts = language.key === "python" || language.key === "ruby" || language.key === "bash" ? ["#"] : language.key === "sql" ? ["--"] : ["//"];
 	let result = "";
@@ -194,6 +204,27 @@ export default function CompilerPage() {
 	const [formatting, setFormatting] = useState(false);
 	const [message, setMessage] = useState("");
 	const operationRef = useRef(0);
+	// [341] 复制提示的定时器单独存在 ref 里：不清旧定时器的话，复制成功后 1.8s 内出现的
+	// 运行/格式化错误提示会被那个延迟回调无条件清空；卸载时也要清掉避免悬空 setMessage。
+	const messageTimerRef = useRef<number | null>(null);
+	const clearMessageTimer = () => {
+		if (messageTimerRef.current !== null) {
+			window.clearTimeout(messageTimerRef.current);
+			messageTimerRef.current = null;
+		}
+	};
+	/** 常驻提示（运行/格式化失败）：再写提示前先取消未到期的自动清除，避免刚显示的报错被清掉。 */
+	const showMessage = (text: string) => {
+		clearMessageTimer();
+		setMessage(text);
+	};
+	/** 一闪即过的确认提示（复制成功）：1.8s 后自动清除，重复触发时以最后一次为准。 */
+	const flashMessage = (text: string) => {
+		clearMessageTimer();
+		setMessage(text);
+		messageTimerRef.current = window.setTimeout(() => { setMessage(""); messageTimerRef.current = null; }, 1800);
+	};
+	useEffect(() => clearMessageTimer, []);
 	const language = languageMap.get(languageKey) ?? LANGUAGES[0];
 	const parsed = result ? parseRunResult(result) : null;
 	// [331] 以解包后的 payload 为准：包装结构下原始 result 的 exitCode 读不到
@@ -201,9 +232,10 @@ export default function CompilerPage() {
 
 	useEffect(() => {
 		const saved = readStoredValue("site-compiler-language");
-		if (saved && languageMap.has(saved)) {
-			setLanguageKey(saved);
-			setCode(languageMap.get(saved)?.starter ?? code);
+		const savedLanguage = saved ? languageMap.get(saved) : undefined;
+		if (savedLanguage) {
+			setLanguageKey(savedLanguage.key);
+			setCode(savedLanguage.starter);
 		}
 	}, []);
 	useEffect(() => { writeStoredValue("site-compiler-language", languageKey); }, [languageKey]);
@@ -245,27 +277,27 @@ export default function CompilerPage() {
 		const lineCount = Math.max(1, code.split("\n").length);
 		const activeBreakpoints = Array.from(breakpoints).filter((line) => line >= 1 && line <= lineCount).sort((a, b) => a - b);
 		if (activeBreakpoints.length !== breakpoints.size) setBreakpoints(new Set(activeBreakpoints));
-		setRunning(true); setMessage(""); setResult(null);
+		setRunning(true); showMessage(""); setResult(null);
 		try {
 			const payload = await api.compilerRun({ language: language.key, code, stdin, breakpoints: activeBreakpoints, debug: debugMode && activeBreakpoints.length > 0 });
 			if (operation === operationRef.current) setResult(payload);
 		} catch (error) {
-			if (operation === operationRef.current) setMessage(error instanceof Error ? error.message : "编译请求失败，请稍后重试");
+			if (operation === operationRef.current) showMessage(error instanceof Error ? error.message : "编译请求失败，请稍后重试");
 		} finally { if (operation === operationRef.current) setRunning(false); }
 	};
 	const format = async () => {
 		if (formatting || running || !user) return;
 		const operation = ++operationRef.current;
-		setFormatting(true); setMessage("");
+		setFormatting(true); showMessage("");
 		try {
 			const response = await api.compilerFormat({ language: language.key, code });
 			if (operation === operationRef.current) applyCode(response.code);
 		} catch (error) {
-			if (operation === operationRef.current) setMessage(error instanceof Error ? error.message : "格式化失败，请稍后重试");
+			if (operation === operationRef.current) showMessage(error instanceof Error ? error.message : "格式化失败，请稍后重试");
 		} finally { setFormatting(false); }
 	};
-	const reset = () => { applyCode(language.starter); setStdin(""); setBreakpoints(new Set()); setMessage(""); };
-	const copyCode = async () => { try { await navigator.clipboard.writeText(code); setMessage("代码已复制"); window.setTimeout(() => setMessage(""), 1800); } catch { setMessage("复制失败，请手动选择代码"); } };
+	const reset = () => { applyCode(language.starter); setStdin(""); setBreakpoints(new Set()); showMessage(""); };
+	const copyCode = async () => { try { await navigator.clipboard.writeText(code); flashMessage("代码已复制"); } catch { showMessage("复制失败，请手动选择代码"); } };
 
 	return <AuthRequired><section className="card content-card user-tool-page compiler-page">
 		<header className="user-tool-heading compiler-heading"><div><span className="tool-eyebrow">DEVELOPER TOOLS</span><h2><Code2 size={22} /> 在线编译器</h2><p>容器隔离执行主流语言，双击行号设置断点并查看调试信息。</p></div><span className="compiler-secure-badge"><Check size={14} /> 已登录</span></header>

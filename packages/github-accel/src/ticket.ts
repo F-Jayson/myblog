@@ -108,7 +108,7 @@ export function verifyTicket(
 	const e = record.e;
 	const k = record.k;
 	if (typeof u !== "string" || u === "") return fail("TICKET_INVALID", "ticket 缺少目标地址");
-	if (typeof e !== "number" || !Number.isFinite(e)) return fail("TICKET_INVALID", "ticket 缺少过期时间");
+	if (typeof e !== "number" || !Number.isSafeInteger(e)) return fail("TICKET_INVALID", "ticket 缺少过期时间");
 	if (!isTicketKind(k)) return fail("TICKET_INVALID", "ticket 类型不合法");
 	if (expectedKind !== undefined && k !== expectedKind) {
 		return fail("TICKET_INVALID", "ticket 类型不匹配（期望 " + expectedKind + "，实际 " + k + "）");

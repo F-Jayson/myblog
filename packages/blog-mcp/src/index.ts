@@ -213,13 +213,15 @@ const tools: Tool[] = [
 								status: status === "draft" || status === "published" ? status : undefined,
 							},
 						});
-						return `- ${document.externalKey}：${result.action}《${result.post.title}》${result.post.path}`;
+						return { ok: true, line: `- ${document.externalKey}：${result.action}《${result.post.title}》${result.post.path}` };
 					} catch (error) {
-						return `- ${filePath}：失败，${error instanceof Error ? error.message : "未知错误"}`;
+						return { ok: false, line: `- ${filePath}：失败，${error instanceof Error ? error.message : "未知错误"}` };
 					}
 				}),
 			);
-			return text(lines.join("\n"));
+			// 全都没成功时不能报成功：否则调用方会以为文章已经同步上去了
+			const failedCount = lines.filter((item) => !item.ok).length;
+			return text(lines.map((item) => item.line).join("\n"), failedCount === lines.length);
 		},
 	},
 	{
@@ -261,7 +263,22 @@ const tools: Tool[] = [
 			const path = stringArg(args, "path");
 			const base64 = stringArg(args, "base64");
 			if (!path && !base64) return text("请提供图片 path 或 base64。", true);
-			const bytes = path ? await readFile(path) : Buffer.from(base64 ?? "", "base64");
+			let bytes: Buffer;
+			if (path) {
+				bytes = await readFile(path);
+			} else {
+				// 先校验字符集与体积再解码：Buffer.from 对非法 base64 是静默截断的，
+				// 几十 MB 的字符串也会在体积检查之前就被展开成 Buffer
+				const encoded = (base64 ?? "").replace(/\s+/gu, "");
+				if (!encoded) return text("base64 内容为空。", true);
+				if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(encoded) || encoded.length % 4 !== 0) {
+					return text("base64 内容不是合法的 Base64 编码。", true);
+				}
+				// 每 4 个字符编码 3 字节，解码前先按长度预估，避免超大字符串被无谓地解码
+				if ((encoded.length / 4) * 3 > 8 * 1024 * 1024) return text("图片不能超过 8MB。", true);
+				bytes = Buffer.from(encoded, "base64");
+			}
+			if (!bytes.byteLength) return text("图片内容为空。", true);
 			if (bytes.byteLength > 8 * 1024 * 1024) return text("图片不能超过 8MB。", true);
 			const name = stringArg(args, "filename") || (path ? basename(path) : "image.png");
 			const type = IMAGE_TYPES[extname(name).toLowerCase()];
@@ -351,6 +368,16 @@ function send(message: unknown) {
 	if (!waitingDrain) drainFrames();
 }
 
+// 服务端实际支持的协议版本，回显前必须比对：客户端提出不支持的版本时，
+// 原样回显等于宣称自己支持，后续按新协议发来的字段/语义会解析失败
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
+
+function negotiateProtocolVersion(requested: unknown) {
+	if (typeof requested === "string" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested)) return requested;
+	return DEFAULT_PROTOCOL_VERSION;
+}
+
 async function handleMessage(raw: string) {
 	let message: { id?: unknown; method?: string; params?: { protocolVersion?: string; name?: string; arguments?: Json } };
 	try { message = JSON.parse(raw) as typeof message; } catch { return; }
@@ -360,7 +387,7 @@ async function handleMessage(raw: string) {
 	try {
 		if (message.method === "initialize") {
 			respond({
-				protocolVersion: message.params?.protocolVersion || "2024-11-05",
+				protocolVersion: negotiateProtocolVersion(message.params?.protocolVersion),
 				capabilities: { tools: { listChanged: false } },
 				serverInfo: { name: "jayson-blog", version: "1.0.0" },
 			});
@@ -394,7 +421,23 @@ let messageChain: Promise<void> = Promise.resolve();
 let buffer = Buffer.alloc(0);
 
 function enqueueMessage(body: string) {
+	// 控制类请求（握手、心跳、列工具）不改任何状态，没必要排在长时间的工具调用后面，
+	// 否则一个慢工具会把整个连接的手握/心跳拖住；只有 tools/call 需要串行
+	if (!needsSerialization(body)) {
+		void handleMessage(body).catch(() => undefined);
+		return;
+	}
 	messageChain = messageChain.then(() => handleMessage(body)).catch(() => undefined);
+}
+
+function needsSerialization(body: string) {
+	try {
+		const message = JSON.parse(body) as { method?: unknown };
+		return message.method === "tools/call";
+	} catch {
+		// 解析失败交给 handleMessage 处理，走串行队列不影响结果
+		return true;
+	}
 }
 
 process.stdin.on("data", (chunk: Buffer) => {

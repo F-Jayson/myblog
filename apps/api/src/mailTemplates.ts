@@ -7,6 +7,24 @@ function escapeHtml(text: string): string {
 		.replace(/'/g, "&#39;");
 }
 
+// 两个模板的兜底文案集中在这里，避免同一份字面量在文件里写多遍后改漏。
+// 调用方（repository）始终会传入站点名和站点地址，这里只是缺参时的最后兜底，
+// 所以不需要在模块加载时去读环境变量。
+const DEFAULT_SITE_NAME = "Jayson's Blog";
+const DEFAULT_SITE_URL = "https://blog.fjayson.com";
+
+// 邮件头字段不能含 CR/LF，否则会拼出额外的头（头注入）；这里统一压成单行并裁掉首尾空白。
+function sanitizeHeader(value: unknown): string {
+	return String(value ?? "").replace(/[\r\n]+/gu, " ").trim();
+}
+
+// siteUrl 会写进 <a href>：HTML 转义挡不住 `javascript:` / `data:` 这类协议，
+// 所以只放行 http/https，其余一律回退到默认站点地址。
+function normalizeSiteUrl(value: string | undefined): string {
+	const trimmed = String(value ?? "").trim().replace(/\/+$/u, "");
+	return /^https?:\/\//iu.test(trimmed) ? trimmed : DEFAULT_SITE_URL;
+}
+
 export type VerificationCodeMailOptions = {
 	siteName: string;
 	code: string;
@@ -17,14 +35,16 @@ export type VerificationCodeMailOptions = {
 };
 
 export function renderVerificationCodeEmail(options: VerificationCodeMailOptions): { subject: string; text: string; html: string } {
-	const siteName = options.siteName || "Jayson's Blog";
+	const siteName = options.siteName || DEFAULT_SITE_NAME;
 	const purpose = options.purpose || "注册验证码";
-	const code = options.code.trim();
-	const ttlMinutes = options.ttlMinutes || 15;
-	const siteUrl = (options.siteUrl || "https://blog.fjayson.com").replace(/\/+$/u, "");
+	const code = String(options.code ?? "").trim();
+	if (code === "") throw new Error("渲染验证码邮件失败：验证码为空");
+	const ttlMinutes = Number.isFinite(options.ttlMinutes) && options.ttlMinutes > 0 ? options.ttlMinutes : 15;
+	const siteUrl = normalizeSiteUrl(options.siteUrl);
+	const email = String(options.email ?? "").trim();
 	const currentYear = new Date().getFullYear();
 
-	const subject = `【${siteName}】${purpose}：${code}`;
+	const subject = `【${sanitizeHeader(siteName)}】${sanitizeHeader(purpose)}：${sanitizeHeader(code)}`;
 	const text = `您好！\n\n您正在 ${siteName} 进行账号注册或身份验证，本次验证码为：\n\n【 ${code} 】\n\n该验证码在 ${ttlMinutes} 分钟内有效。为了保障您的账号安全，请勿将验证码提供给他人。\n如非您本人操作，请忽略此邮件。\n\n${siteName}\n${siteUrl}`;
 
 	const html = `<!DOCTYPE html>
@@ -100,7 +120,10 @@ body, table, td, h1, h2, h3, p, a, span { font-family: Arial, sans-serif !import
                   </div>
                   <div style="margin-top: 12px; display: inline-block; background-color: #ffffff; padding: 4px 14px; border-radius: 12px; font-size: 12px; color: #64748b; font-weight: 500; border: 1px solid #e2e8f0;">
                     ⏱️ 有效期 <strong>${ttlMinutes}</strong> 分钟 · 请尽快填写
-                  </div>
+                  </div>${email ? `
+                  <div style="margin-top: 10px; font-size: 12px; color: #94a3b8;">
+                    此验证码仅发送至 ${escapeHtml(email)}
+                  </div>` : ""}
                 </td>
               </tr>
             </table>
@@ -172,15 +195,16 @@ export type NotificationMailOptions = {
 };
 
 export function renderNotificationEmail(options: NotificationMailOptions): { subject: string; text: string; html: string } {
-	const siteName = options.siteName || "Jayson's Blog";
+	const siteName = options.siteName || DEFAULT_SITE_NAME;
 	const title = options.title || "系统提醒";
-	const siteUrl = (options.siteUrl || "https://blog.fjayson.com").replace(/\/+$/u, "");
+	const siteUrl = normalizeSiteUrl(options.siteUrl);
 	const currentYear = new Date().getFullYear();
+	const lines = (Array.isArray(options.lines) ? options.lines : []).map((line) => String(line ?? ""));
 
-	const subject = `【${siteName}】${title}`;
-	const text = `${title}\n\n${options.lines.join("\n")}\n\n${siteName}\n${siteUrl}`;
+	const subject = `【${sanitizeHeader(siteName)}】${sanitizeHeader(title)}`;
+	const text = `${title}\n\n${lines.join("\n")}\n\n${siteName}\n${siteUrl}`;
 
-	const listRows = options.lines.map((line) => {
+	const listRows = lines.map((line) => {
 		const parts = line.split("：");
 		if (parts.length >= 2) {
 			const label = parts[0] + "：";

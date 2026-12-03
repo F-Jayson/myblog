@@ -30,7 +30,24 @@ function openDatabase() {
 				const db = request.result;
 				if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "id", autoIncrement: true });
 			};
-			request.onsuccess = () => resolve(request.result);
+			request.onblocked = () => {
+				// [245] 其他标签页还持有旧版本连接：重置缓存，等下次重试
+				databasePromise = null;
+				reject(new Error("indexedDB open blocked"));
+			};
+			request.onsuccess = () => {
+				const db = request.result;
+				// [245] 连接被别的标签页升级/浏览器强制关闭后，缓存实例会变成已关闭状态，
+				// 后续读写全部抛 InvalidStateError，这里重置以便下次重新打开。
+				db.onversionchange = () => {
+					databasePromise = null;
+					try { db.close(); } catch { /* 忽略关闭异常 */ }
+				};
+				db.onclose = () => {
+					databasePromise = null;
+				};
+				resolve(db);
+			};
 			request.onerror = () => {
 				databasePromise = null;
 				reject(request.error ?? new Error("indexedDB open failed"));
@@ -49,15 +66,28 @@ async function fingerprintBlob(blob: Blob) {
 
 async function readRandomWallpaper(): Promise<CachedWallpaper | null> {
 	const db = await openDatabase();
-	const rows = await new Promise<WallpaperRecord[]>((resolve, reject) => {
-		const request = db.transaction(STORE, "readonly").objectStore(STORE).getAll();
-		request.onsuccess = () => resolve((request.result as WallpaperRecord[]) || []);
-		request.onerror = () => reject(request.error ?? new Error("wallpaper cache read failed"));
+	// [246] 原来用 getAll() 把最多 8 条（总计数十 MB）的 Blob 全部反序列化，
+	// 只为随机挑一条。这里先只取 key，再按随机顺序逐条 get，命中即停。
+	const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+		const request = db.transaction(STORE, "readonly").objectStore(STORE).getAllKeys();
+		request.onsuccess = () => resolve(Array.from((request.result as IDBValidKey[]) || []));
+		request.onerror = () => reject(request.error ?? new Error("wallpaper cache key read failed"));
 	});
-	const usable = rows.filter((row) => row.blob instanceof Blob && row.blob.size > 32);
-	if (!usable.length) return null;
-	const pick = usable[Math.floor(Math.random() * usable.length)];
-	return { blob: pick.blob, filename: pick.filename || "wallpaper.jpg" };
+	for (let index = keys.length - 1; index > 0; index -= 1) {
+		const swap = Math.floor(Math.random() * (index + 1));
+		[keys[index], keys[swap]] = [keys[swap] as IDBValidKey, keys[index] as IDBValidKey];
+	}
+	for (const key of keys) {
+		const row = await new Promise<WallpaperRecord | undefined>((resolve, reject) => {
+			const request = db.transaction(STORE, "readonly").objectStore(STORE).get(key);
+			request.onsuccess = () => resolve(request.result as WallpaperRecord | undefined);
+			request.onerror = () => reject(request.error ?? new Error("wallpaper cache read failed"));
+		});
+		if (row?.blob instanceof Blob && row.blob.size > 32) {
+			return { blob: row.blob, filename: row.filename || "wallpaper.jpg" };
+		}
+	}
+	return null;
 }
 
 export function peekPrimedWallpaper() {
@@ -84,26 +114,33 @@ export async function rememberWallpaper(blob: Blob, filename: string) {
 	try {
 		const fingerprint = await fingerprintBlob(blob);
 		const db = await openDatabase();
-		await new Promise<void>((resolve, reject) => {
+		const record = { blob, filename: filename || "wallpaper.jpg", createdAt: Date.now(), fingerprint } satisfies WallpaperRecord;
+		const stored = await new Promise<boolean>((resolve, reject) => {
 			const tx = db.transaction(STORE, "readwrite");
 			const store = tx.objectStore(STORE);
 			const existing = store.getAll();
+			let written = false;
 			existing.onsuccess = () => {
 				const rows = ((existing.result as WallpaperRecord[]) || []).filter((row) => row.id != null);
 				if (rows.some((row) => row.fingerprint === fingerprint)) return;
-				store.add({ blob, filename: filename || "wallpaper.jpg", createdAt: Date.now(), fingerprint } satisfies WallpaperRecord);
+				store.add(record);
+				written = true;
 				const overflow = rows.length + 1 - MAX_ITEMS;
 				if (overflow > 0) {
 					const oldest = [...rows].sort((left, right) => left.createdAt - right.createdAt).slice(0, overflow);
 					for (const row of oldest) store.delete(row.id as number);
 				}
 			};
-			tx.oncomplete = () => resolve();
+			tx.oncomplete = () => resolve(written);
 			tx.onerror = () => reject(tx.error ?? new Error("wallpaper cache write failed"));
 			tx.onabort = () => reject(tx.error ?? new Error("wallpaper cache write aborted"));
 		});
-	} catch {
-		/* 缓存失败时继续使用当次拉取的壁纸 */
+		// [247] 写入成功后同步 primed，否则同会话内再次 peek/prime 仍会拿到旧壁纸，
+		// 表现为每次刷新先闪一下过期图片再被替换。
+		if (stored) primed = { blob, filename: record.filename };
+	} catch (error) {
+		// [248] 缓存失败不影响当次壁纸渲染，但保留诊断信息，便于排查配额/隐私模式问题
+		if (import.meta.env.DEV) console.warn("[wallpaperCache] 写入缓存失败，本次继续使用网络壁纸", error);
 	}
 }
 

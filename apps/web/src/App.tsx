@@ -88,6 +88,7 @@ import { UserDrivePage } from "./WebDavDrive";
 import AuthorProfilePage from "./AuthorProfilePage";
 import { fallbackPosts, fallbackSite } from "./data";
 import { parseDynamicBody } from "./markdown";
+import { getActiveTocId, getTocScrollTop } from "./articleToc";
 import { isSafeNavigationUrl, isSafeResourceUrl, resolveMediaUrl } from "./media";
 import type { ChangelogEntry, ManagedFriendLink, ManagedPage, ManagedPageKey, Post, PostSummary, SiteData, SiteMusic } from "./types";
 import { peekPrimedWallpaper, primeWallpaperCache, rememberWallpaper } from "./wallpaperCache";
@@ -1062,6 +1063,8 @@ function RightSidebar() {
 	const articleSlug = location.pathname.startsWith("/posts/") ? safeDecodeURIComponent(location.pathname.slice("/posts/".length)).replace(/^guide$/u, "guide/index") : "";
 	const runningDays = daysSince(site.stats.startDate);
 	const [toc, setToc] = useState<TocItem[]>([]);
+	const [activeTocId, setActiveTocId] = useState("");
+	const tocNavRef = useRef<HTMLElement>(null);
 	useEffect(() => {
 		let active = true;
 		if (!articleSlug) { setToc([]); return () => { active = false; }; }
@@ -1070,6 +1073,65 @@ function RightSidebar() {
 		api.post(articleSlug).then((post) => { if (active) setToc(extractToc(post?.content ?? "")); });
 		return () => { active = false; };
 	}, [articleSlug]);
+	useEffect(() => {
+		if (!articleSlug || toc.length === 0) {
+			setActiveTocId("");
+			return;
+		}
+		let frame: number | null = null;
+		const updateActiveToc = () => {
+			frame = null;
+			const headings = toc.flatMap((item) => {
+				const element = document.getElementById(item.id);
+				return element ? [{ id: item.id, top: element.getBoundingClientRect().top }] : [];
+			});
+			const navbarHeight = document.querySelector<HTMLElement>(".navbar")?.getBoundingClientRect().height ?? 0;
+			const atPageBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+			const nextId = getActiveTocId(headings, navbarHeight + 24, atPageBottom);
+			setActiveTocId((currentId) => currentId === nextId ? currentId : nextId);
+		};
+		const scheduleUpdate = () => {
+			if (frame === null) frame = window.requestAnimationFrame(updateActiveToc);
+		};
+		scheduleUpdate();
+		window.addEventListener("scroll", scheduleUpdate, { passive: true });
+		window.addEventListener("resize", scheduleUpdate);
+		const mainColumn = document.querySelector(".main-column");
+		const observer = new MutationObserver(scheduleUpdate);
+		if (mainColumn) observer.observe(mainColumn, { childList: true, subtree: true });
+		return () => {
+			window.removeEventListener("scroll", scheduleUpdate);
+			window.removeEventListener("resize", scheduleUpdate);
+			observer.disconnect();
+			if (frame !== null) window.cancelAnimationFrame(frame);
+		};
+	}, [articleSlug, toc]);
+	useEffect(() => {
+		const nav = tocNavRef.current;
+		if (!nav || !activeTocId) return;
+		let frame: number | null = null;
+		const scrollActiveTocIntoView = () => {
+			frame = null;
+			if (nav.scrollHeight <= nav.clientHeight) return;
+			const activeLink = nav.querySelector<HTMLAnchorElement>(`a[href="#${activeTocId}"]`);
+			if (!activeLink) return;
+			const itemTop = activeLink.getBoundingClientRect().top - nav.getBoundingClientRect().top + nav.scrollTop;
+			const top = getTocScrollTop(itemTop, activeLink.offsetHeight, nav.clientHeight);
+			if (Math.abs(nav.scrollTop - top) < 1) return;
+			const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+			nav.scrollTo({ top, behavior: reducedMotion ? "auto" : "smooth" });
+		};
+		const scheduleScroll = () => {
+			if (frame === null) frame = window.requestAnimationFrame(scrollActiveTocIntoView);
+		};
+		scheduleScroll();
+		const observer = new ResizeObserver(scheduleScroll);
+		observer.observe(nav);
+		return () => {
+			observer.disconnect();
+			if (frame !== null) window.cancelAnimationFrame(frame);
+		};
+	}, [activeTocId, toc]);
 	return <aside id="right-sidebar" className="sidebar right-sidebar">
 		{site.dynamics.length ? <section className="card widget"><WidgetTitle icon={Quote}>最新动态</WidgetTitle><div className="dynamic-mini">{site.dynamics.slice(0, 2).map((dynamic) => { const parsed = parseDynamicBody(dynamic.body, dynamic.images); const image = parsed.images[0]?.src; return <Link to="/dynamic" key={dynamic.id}><p>{parsed.previewText || "查看动态"}</p>{image ? <img src={image} alt="" loading="lazy" decoding="async" /> : null}<time>{dateText(dynamic.publishedAt)}</time></Link>; })}<Link className="widget-more" to="/dynamic">更多动态 <ChevronRight size={14} /></Link></div></section> : null}
 		{location.pathname === "/tools/games" || location.pathname.startsWith("/tools/games/") ? <GameSidebarRank /> : <>
@@ -1077,7 +1139,7 @@ function RightSidebar() {
 			<SiteInfoWidget />
 		</>}
 		<div className="sidebar-sticky-section">
-			{articleSlug ? (toc.length ? <section className="card widget toc-card"><WidgetTitle icon={List}>文章目录</WidgetTitle><nav className="article-toc">{toc.map((item) => <a key={item.id} className={`toc-depth-${item.depth}`} href={`#${item.id}`}>{item.title}</a>)}</nav></section> : null) : <CalendarWidget />}
+			{articleSlug ? (toc.length ? <section className="card widget toc-card"><WidgetTitle icon={List}>文章目录</WidgetTitle><nav ref={tocNavRef} className="article-toc" aria-label="文章目录">{toc.map((item) => <a key={item.id} className={`toc-depth-${item.depth}${activeTocId === item.id ? " active" : ""}`} href={`#${item.id}`} aria-current={activeTocId === item.id ? "location" : undefined}>{item.title}</a>)}</nav></section> : null) : <CalendarWidget />}
 		</div>
 	</aside>;
 }

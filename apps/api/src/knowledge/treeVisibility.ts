@@ -13,7 +13,9 @@ function indexNodes(nodes: TreeAccessNode[]) {
 function walkAncestors(node: TreeAccessNode, byId: Map<number, TreeAccessNode>, visit: (current: TreeAccessNode) => boolean) {
 	const seen = new Set<number>();
 	let current: TreeAccessNode | undefined = node;
-	while (current && !seen.has(current.id)) {
+	while (current) {
+		// parentId 成环属于数据异常，此时按“受限”处理，保持权限判定 fail-close
+		if (seen.has(current.id)) return true;
 		seen.add(current.id);
 		if (visit(current)) return true;
 		current = current.parentId === null ? undefined : byId.get(current.parentId);
@@ -29,10 +31,13 @@ export function publicVisitorVisibleIds(nodes: TreeAccessNode[]): Set<number> {
 	for (const node of nodes) {
 		if (node.kind !== "document" || node.publishedRevisionId === null || blocked(node)) continue;
 		visible.add(node.id);
+		// parentId 成环时用 seenParents 兜底，避免 while 死循环永久占用请求线程
+		const seenParents = new Set<number>([node.id]);
 		let parentId = node.parentId;
-		while (parentId !== null) {
+		while (parentId !== null && !seenParents.has(parentId)) {
+			seenParents.add(parentId);
 			const parent = byId.get(parentId);
-			if (!parent || blocked(parent)) break;
+			if (!parent) break;
 			visible.add(parent.id);
 			parentId = parent.parentId;
 		}
