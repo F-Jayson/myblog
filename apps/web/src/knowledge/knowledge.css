@@ -1518,9 +1518,16 @@
     width: 18rem;
     box-shadow: 0 10px 30px rgb(0 0 0 / 0.2);
   }
+  /* [1521] 移动端是覆盖式抽屉：收起/展开靠 transform 滑出滑入。基类 .is-collapsed 里的
+     visibility: hidden 会立即生效，0.25s 位移过渡完全看不到（展开时同样是瞬时突现）。
+     这里把隐藏延后到位移结束：收起时 `visibility 0s linear 0.25s` 等动画跑完再进隐藏，
+     展开时该状态没有 visibility 过渡，立刻恢复可见。这样既不丢滑出动画，也不把不可见
+     控件留在可访问性树 / Tab 序列里（基类 [21] 的初衷）。 */
   .kb-workspace-sidebar.is-collapsed {
     transform: translateX(-100%);
     width: 18rem !important;
+    visibility: hidden;
+    transition: transform 0.25s var(--ease), visibility 0s linear 0.25s;
   }
   .kb-workspace-inspector {
     /* 移动端改为覆盖式：检查器只在 rightTab 打开时挂载，点同一 tab 即关闭，

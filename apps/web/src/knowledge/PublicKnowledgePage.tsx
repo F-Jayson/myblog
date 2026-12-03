@@ -32,18 +32,26 @@ export default function PublicKnowledgePage() {
 	const [comments, setComments] = useState<KbCommentItem[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
+	// 评论区的局部错误：与文档加载失败区分开，避免把评论问题误报成文档打不开
+	const [commentsError, setCommentsError] = useState<string | null>(null);
 
 	// 评论表单
 	const [commentBody, setCommentBody] = useState("");
 	const [submittingComment, setSubmittingComment] = useState(false);
 
 	const isShareLink = Boolean(paramToken);
-	const documentId = paramDocId ? Number(paramDocId) : snapshot?.id ?? 0;
+	// 路由参数可能被手改成非数字：Number("abc") === NaN，直接发请求只会换来一个 400
+	const parsedDocId = paramDocId ? Number(paramDocId) : Number.NaN;
+	const documentId = Number.isFinite(parsedDocId) && parsedDocId > 0 ? parsedDocId : null;
 
 	useEffect(() => {
 		let isMounted = true;
 		setLoading(true);
 		setError(null);
+		// 切换文档时必须先清空上一份数据，否则会短暂渲染出另一篇文档的正文与评论
+		setSnapshot(null);
+		setComments([]);
+		setCommentsError(null);
 
 		const fetchData = async () => {
 			try {
@@ -60,20 +68,28 @@ export default function PublicKnowledgePage() {
 						tags: shared.document.tags,
 						publishedRevisionId: shared.document.publishedRevisionId || 0,
 						version: shared.document.version,
-						authorName: "知识库作者",
+						// 分享接口只返回文档与库信息（DocumentDetail 无作者字段），
+						// 与其编一个“知识库作者”的假名，不如留空由界面隐藏该行
+						authorName: "",
 						authorAvatar: "",
 						updatedAt: shared.document.updatedAt,
 						createdAt: shared.document.createdAt,
 					});
-				} else if (paramDocId) {
+				} else if (documentId !== null) {
 					// 2. 通过公开发布快照读取
-					const pubDoc = await kbApi.getPublicDocument(Number(paramDocId));
+					const pubDoc = await kbApi.getPublicDocument(documentId);
 					if (!isMounted) return;
 					setSnapshot(pubDoc);
 
-					// 加载公开评论
-					const commentList = await kbApi.listComments(Number(paramDocId), "public").catch(() => []);
-					if (isMounted) setComments(commentList);
+					// 评论是附属信息：单独捕获，加载失败不应把整篇文档判成不可访问
+					try {
+						const commentList = await kbApi.listComments(documentId, "public");
+						if (isMounted) setComments(commentList);
+					} catch {
+						if (isMounted) setCommentsError("评论加载失败，稍后可刷新页面重试。");
+					}
+				} else {
+					if (isMounted) setError("文档地址无效，请检查链接是否正确。");
 				}
 			} catch (err) {
 				if (isMounted) {
@@ -88,7 +104,8 @@ export default function PublicKnowledgePage() {
 		return () => {
 			isMounted = false;
 		};
-	}, [paramLibId, paramDocId, paramToken]);
+		// paramLibId 未参与请求，放进依赖只会造成无意义的重复拉取
+	}, [paramToken, documentId]);
 
 	// 提交公开评论
 	const handleSendComment = async (e: React.FormEvent) => {
@@ -101,11 +118,19 @@ export default function PublicKnowledgePage() {
 				channel: "public",
 			});
 			setCommentBody("");
-			// 刷新评论列表
+		} catch (err) {
+			// 发表失败要能看到原因，用页面内提示替代 alert
+			setCommentsError(err instanceof Error ? err.message : "发表评论失败");
+			setSubmittingComment(false);
+			return;
+		}
+		// 刷新列表失败不能算发表失败：评论已经写入，只是没取回最新列表
+		try {
 			const commentList = await kbApi.listComments(snapshot.id, "public");
 			setComments(commentList);
-		} catch (err) {
-			alert(err instanceof Error ? err.message : "发表评论失败");
+			setCommentsError(null);
+		} catch {
+			setCommentsError("评论已发表，但列表刷新失败，请刷新页面查看。");
 		} finally {
 			setSubmittingComment(false);
 		}
@@ -174,10 +199,12 @@ export default function PublicKnowledgePage() {
 					</h1>
 
 					<div style={{ display: "flex", alignItems: "center", gap: "1.25rem", fontSize: "0.8rem", color: "var(--muted-text)", flexWrap: "wrap" }}>
-						<span style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
-							<User className="w-4 h-4" />
-							{snapshot.authorName}
-						</span>
+						{snapshot.authorName && (
+							<span style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
+								<User className="w-4 h-4" />
+								{snapshot.authorName}
+							</span>
+						)}
 						<span style={{ display: "flex", alignItems: "center", gap: "0.35rem" }}>
 							<Clock className="w-4 h-4" />
 							发布于 {snapshot.updatedAt.slice(0, 16)}
@@ -209,6 +236,12 @@ export default function PublicKnowledgePage() {
 						<MessageCircle className="w-5 h-5 text-primary" />
 						读者评论 ({comments.length})
 					</h3>
+
+					{commentsError && (
+						<p style={{ margin: "0 0 1rem 0", fontSize: "0.8rem", color: "#ef4444" }} role="status">
+							{commentsError}
+						</p>
+					)}
 
 					{/* 评论发表框 */}
 					{user ? (

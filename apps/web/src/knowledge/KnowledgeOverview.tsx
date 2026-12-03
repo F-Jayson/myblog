@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
 	BookOpen,
@@ -20,8 +20,42 @@ import {
 import { useAuth } from "../auth";
 import { kbApi } from "./api";
 import "./knowledge.css";
-import type { KbEligibilityResponse, KbOpenApplication, LibrarySummary } from "./types";
+import type { EntitlementStatus, KbEligibilityResponse, KbOpenApplication, LibrarySummary } from "./types";
 import KnowledgeActivityGuide from "./KnowledgeActivityGuide";
+
+// 准入状态到卡片的展示文案：用查表代替多层嵌套三元，新增状态时只需加一行
+const STATUS_TITLE: Record<EntitlementStatus, string> = {
+	active: "知识库已开通 (正常使用中)",
+	eligible: "准入达标，可创建个人知识库",
+	grace: "活跃度下降 (14 天宽限期中)",
+	read_only: "宽限期到期 (只读保护模式)",
+	suspended: "账号权限受限",
+	locked: "尚未达到知识库开通门槛",
+};
+
+function eligibilityTitle(eligibility: KbEligibilityResponse): string {
+	if (eligibility.adminGranted && (eligibility.status === "active" || eligibility.status === "eligible")) {
+		return "管理员已直接开通知识库";
+	}
+	return STATUS_TITLE[eligibility.status] ?? STATUS_TITLE.locked;
+}
+
+// 申请卡片说明文案：三种状态查表式展开，避免再叠一层三元
+function applyHint(application: KbOpenApplication | null): string {
+	if (application?.status === "pending") {
+		return `申请已提交，正在等待管理员审核（提交于 ${application.createdAt.slice(0, 16)}）。`;
+	}
+	if (application?.status === "rejected") {
+		return `上次申请未通过${application.adminNote ? `：${application.adminNote}` : "。"}你可以修改原因后重新提交。`;
+	}
+	return "如果活跃度短期内无法达标，可以填写原因申请管理员直接开通。审核通过后永久有效，不受活跃度下降影响。";
+}
+
+// 只有准入达标或已开通才能创建知识库：入口与空状态两处共用，避免漏改
+function canCreateLibrary(eligibility: KbEligibilityResponse | null): boolean {
+	if (!eligibility) return false;
+	return eligibility.status === "eligible" || eligibility.status === "active";
+}
 
 export default function KnowledgeOverview() {
 	const { user, openAuth } = useAuth();
@@ -47,38 +81,67 @@ export default function KnowledgeOverview() {
 	const [newTitle, setNewTitle] = useState("");
 	const [newDesc, setNewDesc] = useState("");
 	const [creating, setCreating] = useState(false);
+	const [createError, setCreateError] = useState<string | null>(null);
 
-	const loadData = async () => {
+	// 资格 / 申请单是“辅助”请求：失败不影响库列表，但必须让用户知道，
+	// 否则会被当成“从未申请过”或“没有准入门槛”
+	const [partialError, setPartialError] = useState<string | null>(null);
+
+	// 快速切换账号时旧请求的响应必须丢弃，否则会把上一个用户的资格/库列表写进界面
+	const requestSeqRef = useRef(0);
+
+	const loadData = useCallback(async () => {
 		if (!user) {
 			setLoading(false);
 			return;
 		}
+		const seq = ++requestSeqRef.current;
 		setLoading(true);
 		setError(null);
+		setPartialError(null);
 		try {
-			const [elig, libs, application] = await Promise.all([
-				kbApi.getEligibility().catch(() => null),
+			const [eligResult, libs, appResult] = await Promise.all([
+				kbApi.getEligibility().then(
+					(value) => ({ ok: true as const, value }),
+					(reason: unknown) => ({ ok: false as const, reason }),
+				),
 				kbApi.listLibraries(),
-				kbApi.getOpenApplication().catch(() => null),
+				kbApi.getOpenApplication().then(
+					(value) => ({ ok: true as const, value }),
+					(reason: unknown) => ({ ok: false as const, reason }),
+				),
 			]);
-			setEligibility(elig);
+			if (seq !== requestSeqRef.current) return;
 			setLibraries(libs);
-			setOpenApplication(application);
+			setEligibility(eligResult.ok ? eligResult.value : null);
+			setOpenApplication(appResult.ok ? appResult.value : null);
+			const failures: string[] = [];
+			if (!eligResult.ok) failures.push("准入门槛");
+			if (!appResult.ok) failures.push("开通申请");
+			if (failures.length > 0) {
+				setPartialError(`${failures.join("、")}信息加载失败，相关按钮已暂时隐藏，请稍后重试。`);
+			}
 		} catch (err) {
+			if (seq !== requestSeqRef.current) return;
 			setError(err instanceof Error ? err.message : "获取知识库信息失败");
 		} finally {
-			setLoading(false);
+			if (seq === requestSeqRef.current) setLoading(false);
 		}
-	};
+	}, [user]);
 
 	useEffect(() => {
-		loadData();
-	}, [user]);
+		void loadData();
+		return () => {
+			// 卸载或 user 变化后，在途响应一律作废
+			requestSeqRef.current += 1;
+		};
+	}, [loadData]);
 
 	const handleCreateLibrary = async (e: React.FormEvent) => {
 		e.preventDefault();
 		if (!newTitle.trim()) return;
 		setCreating(true);
+		setCreateError(null);
 		try {
 			const res = await kbApi.createLibrary({
 				title: newTitle.trim(),
@@ -90,7 +153,8 @@ export default function KnowledgeOverview() {
 			setNewDesc("");
 			navigate(`/knowledge/${res.id}`);
 		} catch (err) {
-			alert(err instanceof Error ? err.message : "创建失败");
+			// 在弹窗内展示：alert 会丢失输入内容，且与申请弹窗的处理方式不一致
+			setCreateError(err instanceof Error ? err.message : "创建失败，请稍后重试");
 		} finally {
 			setCreating(false);
 		}
@@ -157,7 +221,7 @@ export default function KnowledgeOverview() {
 						<Bot className="w-4 h-4" />
 						MCP 接入帮助
 					</Link>
-					{eligibility && ["eligible", "active"].includes(eligibility.status) && (
+					{canCreateLibrary(eligibility) && (
 						<button
 							type="button"
 							onClick={() => setShowCreateModal(true)}
@@ -189,19 +253,7 @@ export default function KnowledgeOverview() {
 							<div>
 								<div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
 									<h3 style={{ margin: 0, fontSize: "1.1rem", fontWeight: 700 }}>
-										{eligibility.adminGranted && (eligibility.status === "active" || eligibility.status === "eligible")
-											? "管理员已直接开通知识库"
-											: eligibility.status === "active"
-												? "知识库已开通 (正常使用中)"
-												: eligibility.status === "eligible"
-													? "准入达标，可创建个人知识库"
-													: eligibility.status === "grace"
-														? "活跃度下降 (14 天宽限期中)"
-														: eligibility.status === "read_only"
-															? "宽限期到期 (只读保护模式)"
-															: eligibility.status === "suspended"
-																? "账号权限受限"
-																: "尚未达到知识库开通门槛"}
+										{eligibilityTitle(eligibility)}
 									</h3>
 									<span className="kb-status-badge">
 										综合活跃分: {eligibility.metrics.score} 分
@@ -282,11 +334,7 @@ export default function KnowledgeOverview() {
 								申请直接开通
 							</h3>
 							<p style={{ margin: 0, fontSize: "0.82rem", color: "var(--muted-text)", lineHeight: 1.75 }}>
-								{openApplication?.status === "pending"
-									? `申请已提交，正在等待管理员审核（提交于 ${openApplication.createdAt.slice(0, 16)}）。`
-									: openApplication?.status === "rejected"
-										? `上次申请未通过${openApplication.adminNote ? `：${openApplication.adminNote}` : "。"}你可以修改原因后重新提交。`
-										: "如果活跃度短期内无法达标，可以填写原因申请管理员直接开通。审核通过后永久有效，不受活跃度下降影响。"}
+								{applyHint(openApplication)}
 							</p>
 							{openApplication?.status === "pending" && (
 								<p style={{ margin: "0.5rem 0 0 0", fontSize: "0.78rem", color: "var(--faint-text)", lineHeight: 1.7 }}>
@@ -309,10 +357,14 @@ export default function KnowledgeOverview() {
 				</div>
 			)}
 
-			{/* 错误提示 */}
-			{error && (
-				<div className="kb-card" style={{ borderColor: "#ef4444", marginBottom: "1.5rem" }}>
-					<span style={{ color: "#ef4444" }}>{error}</span>
+			{/* 辅助信息（准入资格 / 开通申请）加载失败：列表本身可用，但按钮会被隐藏，必须告知原因 */}
+			{partialError && (
+				<div className="kb-card" style={{ borderColor: "#f59e0b", marginBottom: "1.5rem", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "1rem", flexWrap: "wrap" }}>
+					<span style={{ color: "#f59e0b", fontSize: "0.85rem" }}>{partialError}</span>
+					<button type="button" onClick={() => void loadData()} className="kb-btn kb-btn-ghost kb-btn-xs" disabled={loading}>
+						<RefreshCw className="w-3.5 h-3.5" />
+						重新加载
+					</button>
 				</div>
 			)}
 
@@ -322,6 +374,17 @@ export default function KnowledgeOverview() {
 					<RefreshCw className="w-8 h-8 animate-spin" style={{ margin: "0 auto 1rem auto", opacity: 0.6 }} />
 					<p style={{ color: "var(--muted-text)" }}>正在加载知识库...</p>
 				</div>
+			) : error ? (
+				// 列表加载失败时不能落到“还没有知识库”空状态，否则用户会以为数据丢了
+				<div className="kb-card" style={{ textAlign: "center", padding: "3rem 1rem", borderColor: "#ef4444" }}>
+					<ShieldAlert className="w-12 h-12" style={{ margin: "0 auto 1rem auto", color: "#ef4444", opacity: 0.8 }} />
+					<h3 style={{ fontSize: "1.1rem", fontWeight: 700, margin: "0 0 0.5rem 0" }}>知识库列表加载失败</h3>
+					<p style={{ color: "var(--muted-text)", fontSize: "0.85rem", margin: "0 0 1.5rem 0" }}>{error}</p>
+					<button type="button" onClick={() => void loadData()} className="kb-btn kb-btn-primary" disabled={loading}>
+						<RefreshCw className="w-4 h-4" />
+						重试
+					</button>
+				</div>
 			) : libraries.length === 0 ? (
 				<div className="kb-card" style={{ textAlign: "center", padding: "4rem 1rem" }}>
 					<FolderPlus className="w-12 h-12 text-primary" style={{ margin: "0 auto 1rem auto", opacity: 0.4 }} />
@@ -329,7 +392,7 @@ export default function KnowledgeOverview() {
 					<p style={{ color: "var(--muted-text)", fontSize: "0.875rem", margin: "0 0 1.5rem 0" }}>
 						创建一个知识库，开始系统化整理您的专属知识架构。
 					</p>
-					{eligibility && ["eligible", "active"].includes(eligibility.status) ? (
+					{canCreateLibrary(eligibility) ? (
 						<button
 							type="button"
 							onClick={() => setShowCreateModal(true)}
@@ -411,12 +474,26 @@ export default function KnowledgeOverview() {
 
 			{/* 新建知识库弹窗 */}
 			{showCreateModal && (
-				<div className="kb-modal-backdrop">
-					<div className="kb-modal-box">
-						<h3 className="kb-modal-title">
-							<Sparkles className="w-5 h-5 text-primary" />
-							新建知识库
-						</h3>
+				<div
+					className="kb-modal-overlay"
+					role="presentation"
+					onClick={() => {
+						if (!creating) setShowCreateModal(false);
+					}}
+				>
+					<div
+						className="kb-modal-card"
+						role="dialog"
+						aria-modal="true"
+						aria-labelledby="kb-create-title"
+						onClick={(event) => event.stopPropagation()}
+					>
+						<div className="kb-modal-header">
+							<h3 className="kb-modal-title" id="kb-create-title">
+								<Sparkles className="w-5 h-5 text-primary" />
+								新建知识库
+							</h3>
+						</div>
 						<form onSubmit={handleCreateLibrary}>
 							<div className="kb-form-group">
 								<label className="kb-label">知识库名称 *</label>
@@ -442,6 +519,11 @@ export default function KnowledgeOverview() {
 									maxLength={500}
 								/>
 							</div>
+							{createError && (
+								<p style={{ margin: "0.5rem 0 0 0", fontSize: "0.8rem", color: "#ef4444" }} role="alert">
+									{createError}
+								</p>
+							)}
 							<div className="kb-modal-actions">
 								<button
 									type="button"
