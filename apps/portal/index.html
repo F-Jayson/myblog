@@ -18,7 +18,9 @@
         } catch (error) {
           saved = null;
         }
-        var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+        // 只认本站写进去的两个值；残留的其他内容按「没存过」处理，回落到系统偏好
+        var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var dark = saved === "dark" || saved === "light" ? saved === "dark" : prefersDark;
         if (dark) document.documentElement.classList.add("dark");
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) meta.setAttribute("content", dark ? "#080f0c" : "#e9f1ed");
@@ -156,6 +158,8 @@
           var dark = root.classList.contains("dark");
           // 读屏器与移动端浏览器地址栏都依赖这两处状态
           button.setAttribute("aria-pressed", dark ? "true" : "false");
+          // 按钮被按下后读屏器播报的是名称，名称要说明「按下去会发生什么」
+          button.setAttribute("aria-label", dark ? "切换到浅色主题" : "切换到深色主题");
           if (meta) meta.setAttribute("content", dark ? "#080f0c" : "#e9f1ed");
         }
         button.addEventListener("click", function () {
@@ -216,7 +220,8 @@
         var fading = false;
         var pending = false;
         var timer = 0;
-        var failures = 0;
+        // 记录加载失败的候选图，避免每次轮播都在同一张坏图上反复重试
+        var failed = Object.create(null);
 
         function cssUrl(value) {
           return 'url("' + value.replace(/["\\]/g, "\\$&") + '")';
@@ -244,6 +249,21 @@
           if (image.complete) settle(image.naturalWidth > 0);
         }
 
+        // 从当前正在显示的那张往后找一个还没失败的候选；全部失败则清空重试
+        function nextCandidate() {
+          for (var step = 1; step <= sources.length; step += 1) {
+            var candidate = (index + step) % sources.length;
+            if (!failed[candidate]) return candidate;
+          }
+          failed = Object.create(null);
+          return (index + 1) % sources.length;
+        }
+
+        // 预加载下一张，减少第一次切图时的空白；失败无需处理，轮播时会重新判断
+        function preloadNext() {
+          whenReady(sources[nextCandidate()], function () { return undefined; });
+        }
+
         function show(nextIndex) {
           var previous = slides.querySelector(".hero-image-current");
           var next = document.createElement("div");
@@ -262,24 +282,24 @@
             if (previous && previous.parentNode) previous.parentNode.removeChild(previous);
             next.classList.remove("is-crossfading");
             fading = false;
+            // 交叉淡入结束后再把下下一张预热进缓存，切图时就不会空白
+            preloadNext();
           }, fadeMs);
         }
 
         function advance() {
           if (fading || pending || document.hidden) return;
-          var nextIndex = (index + 1) % sources.length;
+          var nextIndex = nextCandidate();
           pending = true;
           whenReady(sources[nextIndex], function (ok) {
             pending = false;
             if (fading || document.hidden) return;
-            index = nextIndex;
             if (!ok) {
-              failures += 1;
-              // 连续失败一整轮后清零，让下一轮从头重试，否则会永久停在这里
-              if (failures >= sources.length) failures = 0;
+              // 加载失败就不切：index 保持不动，只把这张标记下来换下一张，否则会跳过一张好图
+              failed[nextIndex] = true;
               return;
             }
-            failures = 0;
+            delete failed[nextIndex];
             show(nextIndex);
           });
         }
@@ -289,10 +309,7 @@
           timer = window.setInterval(advance, intervalMs);
         }
 
-        // 预加载下下张，减少第一次切图时的空白；失败无需处理，轮播时会重新判断
-        function ignoreReady() { return undefined; }
-
-        whenReady(sources[(index + 1) % sources.length], ignoreReady);
+        preloadNext();
         document.addEventListener("visibilitychange", function () {
           if (document.hidden) {
             if (timer) window.clearInterval(timer);
