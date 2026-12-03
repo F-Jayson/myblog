@@ -65,9 +65,13 @@ export function encodePumlSource(source: string) {
 }
 
 function decodeEntities(text: string) {
+	// String.fromCodePoint 对 > 0x10FFFF 的码点会抛 RangeError，而这里是错误 SVG 的解析
+	// 链路、处在 renderPuml 的 catch 分支里：一旦抛错，“渲染出错图”会升级成未处理的 500。
+	const fromEntity = (match: string, point: number) =>
+		Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match;
 	return text
-		.replace(/&#(\d+);/gu, (_match, code: string) => String.fromCodePoint(Number(code)))
-		.replace(/&#x([0-9a-f]+);/giu, (_match, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+		.replace(/&#(\d+);/gu, (match, code: string) => fromEntity(match, Number(code)))
+		.replace(/&#x([0-9a-f]+);/giu, (match, code: string) => fromEntity(match, Number.parseInt(code, 16)))
 		.replace(/&lt;/gu, "<")
 		.replace(/&gt;/gu, ">")
 		.replace(/&quot;/gu, '"')
@@ -206,6 +210,13 @@ class LocalPumlEngine {
 	private active = 0;
 	private versionValue: string | null = null;
 	private versionProbing = false;
+	// 探测失败/超时后 versionValue 会一直是 null，若只按 versionValue 判断，
+	// 每次状态查询都会再拉一个 JVM 起来。这里记住"已经探测过"，只探一次。
+	private versionProbed = false;
+	// 退出流程（或空闲回收）里的 stop() 可能撞上一个还没把 child 赋好的启动过程，
+	// 此时 killChild() 什么都杀不到，JVM 随后才被赋值并活下来成为孤儿。
+	// 用一个自增计数当“取消令牌”：启动过程赋值前后对比，发现已被取消就自己收尾。
+	private stopToken = 0;
 
 	get running() {
 		return this.child !== null;
@@ -216,7 +227,7 @@ class LocalPumlEngine {
 	}
 
 	probeVersion() {
-		if (this.versionValue || this.versionProbing) return;
+		if (this.versionValue || this.versionProbing || this.versionProbed) return;
 		const java = resolveJavaPath();
 		const jar = jarInfo();
 		if (!java || !jar.exists) return;
@@ -227,6 +238,7 @@ class LocalPumlEngine {
 			if (settled) return;
 			settled = true;
 			this.versionProbing = false;
+			this.versionProbed = true;
 		};
 		try {
 			// Runs once per process: 1.2025.10 prints "PlantUML version 1.2025.10 (...)".
@@ -288,6 +300,9 @@ class LocalPumlEngine {
 				return;
 			} catch (error) {
 				lastError = error;
+				// 启动过程已被 stop()/shutdownPuml() 取消：不能重试，否则下一轮会再拉起
+				// 一个 JVM，让退出流程刚收掉的进程又活下来。
+				if (error instanceof PumlError && error.code === "PUML_STOPPED") throw error;
 				this.killChild();
 			}
 		}
@@ -297,6 +312,7 @@ class LocalPumlEngine {
 	}
 
 	private async spawnOn(port: number, java: string, jarPath: string) {
+		const token = this.stopToken;
 		this.stderrTail = "";
 		// PlantUML resolves !include against the working directory, so the JVM runs
 		// from an empty scratch folder instead of the repository.
@@ -328,6 +344,13 @@ class LocalPumlEngine {
 		});
 		if (spawnError) throw new PumlError(`无法启动 Java：${spawnError.message}`, 503, "PUML_JAVA_SPAWN");
 
+		// 启动期间进程可能已经被 stop()/shutdownPuml() 取消：那时 killChild() 看不到
+		// 这个还没登记的 child，所以要在这里自己把它收掉，避免留下孤儿 JVM。
+		if (this.stopToken !== token) {
+			child.kill();
+			throw new PumlError("PlantUML 渲染服务已停止", 503, "PUML_STOPPED");
+		}
+
 		this.child = child;
 		this.port = port;
 
@@ -353,6 +376,7 @@ class LocalPumlEngine {
 	}
 
 	private killChild() {
+		this.stopToken += 1;
 		const child = this.child;
 		this.child = null;
 		this.port = 0;
@@ -472,15 +496,24 @@ function writeCache(key: string, entry: CacheEntry) {
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT = 120;
+// 桶数量的硬上限：窗口内独立 IP 再多也不让 Map 无限增长。
+const RATE_BUCKET_LIMIT = 2048;
 
 function checkRate(ip: string) {
 	const now = Date.now();
 	const bucket = rateBuckets.get(ip);
 	if (!bucket || bucket.resetAt <= now) {
 		rateBuckets.set(ip, { count: 1, resetAt: now + RATE_WINDOW_MS });
-		if (rateBuckets.size > 2048) {
+		if (rateBuckets.size > RATE_BUCKET_LIMIT) {
+			// 先清已过期的；如果窗口内涌入的独立 IP 太多、一个都清不掉，
+			// 再按 Map 的插入顺序淘汰最旧的一批，保证内存有硬上限
+			// （否则每次新建桶都要全量遍历一次却删不掉东西，退化成 O(n²)）。
 			for (const [key, value] of rateBuckets) {
 				if (value.resetAt <= now) rateBuckets.delete(key);
+			}
+			for (const key of rateBuckets.keys()) {
+				if (rateBuckets.size <= RATE_BUCKET_LIMIT) break;
+				rateBuckets.delete(key);
 			}
 		}
 		return;
@@ -494,14 +527,26 @@ function checkRate(ip: string) {
 // open to any visitor, so file-reading directives are refused before rendering.
 // `<...>` includes stay allowed: those files ship inside the jar.
 const UNSAFE_DIRECTIVE = /^\s*!(?:include|import)/iu;
+// `!theme <name> from <dir>` 会去读 `<dir>/puml-theme-<name>.puml` 这个服务器文件，
+// 并把里面的内容渲染进返回的图里；内置主题（`!theme spacelab`）不碰文件系统。
+const UNSAFE_THEME = /^\s*!theme\b[^\n]*\bfrom\b/iu;
 const UNSAFE_FUNCTION = /%[a-z_]*(?:load|getenv|file|dirpath|filename|import)[a-z_]*\s*\(/iu;
 
 function assertSafeSource(text: string) {
 	for (const rawLine of text.split("\n")) {
 		const line = rawLine.trim();
+		if (UNSAFE_THEME.test(line)) {
+			throw new PumlError(
+				"`!theme ... from <目录>` 会读取服务器上的文件，已被拒绝",
+				400,
+				"PUML_UNSAFE_SOURCE",
+				"请只使用内置主题名，例如 `!theme spacelab`。",
+			);
+		}
 		if (!UNSAFE_DIRECTIVE.test(line)) continue;
 		const argument = line.replace(/^!\w+\s*/u, "").trim();
-		if (argument.startsWith("<") && !argument.includes("..")) continue;
+		// 只放行 jar 内标准库：<name/Name>，禁止绝对路径与路径穿越
+		if (/^<[\w./-]+>$/u.test(argument) && !argument.includes("..") && !argument.startsWith("</")) continue;
 		throw new PumlError(
 			"这段代码里的 !include / !import 会被拒绝",
 			400,
@@ -540,7 +585,10 @@ async function renderRemote(source: string, timeoutMs: number) {
 	if (!base) throw new PumlError("未配置远程 PlantUML 服务", 503, "PUML_NO_REMOTE");
 	const response = await fetch(`${base}/svg/${encodePumlSource(source)}`, { signal: AbortSignal.timeout(timeoutMs) });
 	const body = await response.text();
-	if (response.status !== 200 || !body.includes("<svg")) throw new PumlRenderFailure(body, response.status);
+	// 远程服务同样会用 HTTP 200 + SVG 返回错误图，并在该响应头里给出原因；
+	// 不检查它就会把错误图当成渲染成功写进缓存。
+	const diagramError = response.headers.get("x-plantuml-diagram-error");
+	if (response.status !== 200 || diagramError || !body.includes("<svg")) throw new PumlRenderFailure(diagramError || body, response.status);
 	return body;
 }
 
@@ -552,6 +600,17 @@ export async function renderPuml(source: string, options: { ip?: string } = {}):
 	// 把 "foo\r!include ..." 当成同一行，从而绕过指令黑名单。
 	const text = source.replace(/\r\n?/gu, "\n").trim();
 	if (!text) throw new PumlError("请输入 PlantUML 代码", 400, "PUML_EMPTY");
+	// 路由层的 zod `.max()` 数的是 UTF-16 码元，一个中文字符只算 1 却占 3 字节，
+	// 而且 renderPuml 是导出函数、可能被别的入口直接调用。这里按真实字节数兜底，
+	// 免得超大源码在 deflateRawSync（同步、阻塞事件循环）和多次全量正则扫描上放大。
+	if (Buffer.byteLength(text, "utf8") > PUML_MAX_SOURCE_BYTES) {
+		throw new PumlError(
+			"PlantUML 源码超出大小上限",
+			413,
+			"PUML_TOO_LARGE",
+			`单次渲染最多 ${PUML_MAX_SOURCE_BYTES} 字节。`,
+		);
+	}
 	assertSafeSource(text);
 
 	const key = cacheKey(text);
@@ -561,13 +620,17 @@ export async function renderPuml(source: string, options: { ip?: string } = {}):
 	}
 
 	const hasLocal = Boolean(resolveJavaPath() && jarInfo().exists);
-	const engine: PumlEngine = hasLocal ? "local" : config.puml.serverUrl ? "remote" : "local";
+	// 只有本地不可用且配了远程服务时才走远程；两者都没有时仍选 local，
+	// 让下面的启动流程抛出「没有 jar」这种可读的错误。
+	const engine: PumlEngine = hasLocal || !config.puml.serverUrl ? "local" : "remote";
 
 	await acquireSlot();
 	const startedAt = Date.now();
+	// 提升到 try 外：本地失败回退远程后 used 会变成 "remote"，
+	// 出错分支要上报真正用过的引擎，而不是最初选定的 engine。
+	let used: PumlEngine = engine;
 	try {
 		let svg: string;
-		let used: PumlEngine = engine;
 		if (engine === "remote") {
 			svg = await renderRemote(text, config.puml.timeoutMs);
 		} else {
@@ -607,7 +670,7 @@ export async function renderPuml(source: string, options: { ip?: string } = {}):
 	} catch (error) {
 		const ms = Date.now() - startedAt;
 		if (error instanceof PumlRenderFailure) {
-			return { ok: false, engine, ms, error: parseErrorSvg(error.body) };
+			return { ok: false, engine: used, ms, error: parseErrorSvg(error.body) };
 		}
 		if (error instanceof PumlError) throw error;
 		if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
@@ -624,9 +687,15 @@ export function getPumlStatus() {
 	const jar = jarInfo();
 	const localReady = Boolean(java && jar.exists);
 	if (localReady) localEngine.probeVersion();
+	// 三层嵌套三元读不出优先级，改成顺序判断。
+	let activeEngine: PumlEngine | null = null;
+	if (config.puml.enabled) {
+		if (localReady) activeEngine = "local";
+		else if (config.puml.serverUrl) activeEngine = "remote";
+	}
 	return {
 		available: config.puml.enabled && (localReady || Boolean(config.puml.serverUrl)),
-		engine: !config.puml.enabled ? null : localReady ? "local" : config.puml.serverUrl ? "remote" : null,
+		engine: activeEngine,
 		java: { found: Boolean(java), path: java },
 		jar: { found: jar.exists, path: jar.path, size: jar.size },
 		running: localEngine.running,
