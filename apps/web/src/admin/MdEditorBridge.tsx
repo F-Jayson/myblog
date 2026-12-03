@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { createApp, h, reactive } from "vue";
 import { MdEditor } from "md-editor-v3";
+import type { Footers, ToolbarNames } from "md-editor-v3";
 import "md-editor-v3/lib/style.css";
 
 type MdEditorBridgeProps = {
@@ -15,9 +16,9 @@ type MdEditorBridgeProps = {
   noBorder?: boolean;
   subfield?: boolean;
   placeholder?: string;
-  toolbars?: any[];
-  toolbarsExclude?: any[];
-  footers?: any[];
+  toolbars?: ToolbarNames[];
+  toolbarsExclude?: ToolbarNames[];
+  footers?: Footers[];
   editorId?: string;
   className?: string;
   style?: React.CSSProperties;
@@ -57,10 +58,15 @@ export default function MdEditorBridge({
   const onChangeRef = useRef(onChange);
   const onUploadImageRef = useRef(onUploadImage);
   const onUploadErrorRef = useRef(onUploadError);
-  valueRef.current = value;
-  onChangeRef.current = onChange;
-  onUploadImageRef.current = onUploadImage;
-  onUploadErrorRef.current = onUploadError;
+
+  // [13] 最新值 ref 的同步放在渲染之后：渲染期直接赋值 ref 属于渲染副作用（并发/严格模式下重渲染会重写）。
+  // 本 effect 声明在挂载 effect 之前，因此首次挂载时读到的就是本轮 props。
+  useEffect(() => {
+    valueRef.current = value;
+    onChangeRef.current = onChange;
+    onUploadImageRef.current = onUploadImage;
+    onUploadErrorRef.current = onUploadError;
+  });
 
   useEffect(() => {
     const host = hostRef.current;
@@ -84,11 +90,18 @@ export default function MdEditorBridge({
           },
           onUploadImg: onUploadImageRef.current
             ? async (files: File[], callback: (urls: string[]) => void) => {
-                try {
-                  callback(await Promise.all(files.map((file) => onUploadImageRef.current!(file))));
-                } catch (error) {
-                  onUploadErrorRef.current?.(error);
+                // [11] 用 allSettled：单张失败不应丢弃其它已成功的图片；且无论成败都必须回调
+                // callback，否则 md-editor-v3 会一直停在上传中状态、无法再次插入图片。
+                const results = await Promise.allSettled(files.map((file) => onUploadImageRef.current!(file)));
+                const urls: string[] = [];
+                for (const result of results) {
+                  if (result.status === "fulfilled") {
+                    if (result.value) urls.push(result.value);
+                  } else {
+                    onUploadErrorRef.current?.(result.reason);
+                  }
                 }
+                callback(urls);
               }
             : undefined,
           language: "zh-CN",

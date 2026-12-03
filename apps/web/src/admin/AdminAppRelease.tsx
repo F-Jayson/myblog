@@ -24,10 +24,12 @@ import {
 const API_ORIGIN = (import.meta.env.VITE_API_ORIGIN ?? "").trim().replace(/\/+$/u, "");
 const AUTH_EXPIRED_EVENT = "site-admin-auth-expired";
 
-// 下载地址可能来自后台录入，必须限制为 http(s)，避免 javascript:/data: 被当作链接执行。
-function safeDownloadUrl(value: string): string | undefined {
+// [372] 下载地址可能来自后台录入，必须限制为 http(s)，避免 javascript:/data: 被当作链接执行。
+// absolute=true 时拒绝相对地址（用于"要发给客户端"的直链，相对地址在客户端没有意义）；
+// 渲染历史资产的 <a href> 时允许相对地址按当前页面域补全。两种场景共用同一份协议校验。
+function safeDownloadUrl(value: string, options: { absolute?: boolean } = {}): string | undefined {
   try {
-    const url = new URL(value, window.location.origin);
+    const url = options.absolute ? new URL(value) : new URL(value, window.location.origin);
     return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : undefined;
   } catch {
     return undefined;
@@ -171,6 +173,13 @@ type SelectedAssetItem = {
   isPrimary: boolean;
 };
 
+// 消息条的三套配色集中声明：原先在 JSX 里写三层嵌套三元，新增一种语义就要改三处。
+const MESSAGE_TONE: Record<"info" | "error" | "success", { background: string; color: string; border: string }> = {
+  info: { background: "#eff6ff", color: "#2563eb", border: "#bfdbfe" },
+  error: { background: "#fef2f2", color: "#dc2626", border: "#fecaca" },
+  success: { background: "#ecfdf5", color: "#059669", border: "#a7f3d0" },
+};
+
 export default function AdminAppRelease() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -305,26 +314,26 @@ export default function AdminAppRelease() {
       return;
     }
 
-    const items: SelectedAssetItem[] = candidateFiles.map((file, idx) => {
+    // [367] 主包必须唯一：原先按 "abi === universal || idx === 0" 判定，遇到多个 universal
+    // 包（或 universal + 首个 ARM 包）会同时标记多个主包，handlePublish 取到哪个就是哪个。
+    // 这里只保留一个主包：优先沿用已有的主包，它不在候选中时交给第一个候选。
+    const items: SelectedAssetItem[] = candidateFiles.map((file) => {
       const existing = selectedAssets.find((a) => a.driveFileId === file.id);
-      const abi = existing ? existing.abi : detectAbiFromName(file.name);
       return {
         driveFileId: file.id,
         fileName: file.name,
         byteSize: file.byteSize,
         downloadUrl: file.downloadUrl,
-        abi,
-        isPrimary: existing ? existing.isPrimary : (abi === "universal" || idx === 0),
+        abi: existing ? existing.abi : detectAbiFromName(file.name),
+        isPrimary: false,
       };
     });
+    const previousPrimaryId = selectedAssets.find((a) => a.isPrimary)?.driveFileId ?? null;
+    const primaryId = items.some((a) => a.driveFileId === previousPrimaryId)
+      ? previousPrimaryId
+      : items[0]?.driveFileId ?? null;
 
-    // [361] 全选后若无主包，交给第一个元素（同样走不可变更新）
-    if (!items.some((i) => i.isPrimary) && items.length > 0) {
-      setSelectedAssets(items.map((a, index) => (index === 0 ? { ...a, isPrimary: true } : a)));
-      return;
-    }
-
-    setSelectedAssets(items);
+    setSelectedAssets(items.map((a) => ({ ...a, isPrimary: a.driveFileId === primaryId })));
 
     // [366] 智能提取版本：只取首个匹配并在循环外一次性 setState，避免列表里每个文件都触发一次渲染
     for (const f of candidateFiles) {
@@ -371,7 +380,8 @@ export default function AdminAppRelease() {
       primaryDownloadUrl = primary.downloadUrl;
       primaryFileName = primary.fileName;
       primaryByteSize = primary.byteSize;
-      primaryDriveFileId = primary.driveFileId || null;
+      // [368] driveFileId 为 0 时是合法值，用 || 会被吞成 null
+      primaryDriveFileId = primary.driveFileId ?? null;
 
       assetsPayload = selectedAssets.map((a) => ({
         abi: a.abi,
@@ -430,6 +440,8 @@ export default function AdminAppRelease() {
       setReleases((prev) => [saved, ...prev.filter((r) => r.id !== saved.id).map((r) => ({ ...r, isActive: false }))]);
       setMessage(`版本 v${saved.versionName} 新建发布成功！已归档至历史记录中，包含 ${assetsPayload.length} 个架构安装包，客户端将自动按机型精准匹配下载。`);
       setMessageType("success");
+      // [369] 成功后重置表单：否则版本号/文件选择都还留在表单里，再次点击就是一条重复发布。
+      handleResetForm();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "发布失败，请稍后重试。");
       setMessageType("error");
@@ -484,16 +496,41 @@ export default function AdminAppRelease() {
     setVersionCode(target.versionCode + 1);
     setReleaseNotes(target.releaseNotes);
     setForceUpdate(Boolean(target.forceUpdate));
+    // [370] 载入模板前先清空另一条分支的残留：否则从"自定义直链"版本切到"网盘资产"版本时，
+    // allowCustomFallback 与 custom* 还开着，反过来切换时 selectedAssets 还留着上次的勾选，
+    // 提交时两条分支同时成立，发布出去的内容取决于判断顺序。
+    setAllowCustomFallback(false);
+    setCustomDownloadUrl("");
+    setCustomFileName("");
+    setCustomFileSize("");
+    setSelectedAssets([]);
     if (target.assets && target.assets.length > 0) {
-      const loadedAssets: SelectedAssetItem[] = target.assets.map((a, idx) => ({
-        driveFileId: a.driveFileId ?? null,
-        fileName: a.fileName,
-        byteSize: a.byteSize,
-        downloadUrl: a.downloadUrl,
-        abi: a.abi,
-        isPrimary: idx === 0 || a.downloadUrl === target.downloadUrl,
-      }));
-      setSelectedAssets(loadedAssets);
+      // [371] 主包必须唯一：只把当前主下载包对应的那一个资产标为主包；都没有匹配时交给第一个。
+      // 历史记录里可能有多条 driveFileId 为 null 的直链资产，它们不是网盘文件，不能混进
+      // selectedAssets —— 那份列表代表"本次要发布的网盘勾选"，渲染时会去 candidateFiles 里找。
+      const matchedIndex = target.assets.findIndex((a) => a.downloadUrl === target.downloadUrl);
+      const primaryIndex = matchedIndex >= 0 ? matchedIndex : 0;
+      const loadedAssets: SelectedAssetItem[] = target.assets
+        .filter((a) => typeof a.driveFileId === "number" && a.driveFileId > 0)
+        .map((a) => ({
+          driveFileId: a.driveFileId as number,
+          fileName: a.fileName,
+          byteSize: a.byteSize,
+          downloadUrl: a.downloadUrl,
+          abi: a.abi,
+          isPrimary: false,
+        }));
+      const primaryAsset = target.assets[primaryIndex];
+      const primaryDriveFileId = primaryAsset?.driveFileId;
+      const primaryLoadedId = typeof primaryDriveFileId === "number" && primaryDriveFileId > 0 ? primaryDriveFileId : loadedAssets[0]?.driveFileId;
+      setSelectedAssets(loadedAssets.map((a) => ({ ...a, isPrimary: a.driveFileId === primaryLoadedId })));
+      // 该版本的主包是历史直链（无 driveFileId）而不是网盘文件：直接沿用它做自定义直链发布。
+      if (loadedAssets.length === 0 || primaryLoadedId === undefined) {
+        setAllowCustomFallback(true);
+        setCustomDownloadUrl(primaryAsset?.downloadUrl ?? target.downloadUrl);
+        setCustomFileName(primaryAsset?.fileName ?? target.fileName);
+        setCustomFileSize(primaryAsset?.byteSize ?? target.byteSize);
+      }
     } else if (target.driveFileId) {
       setSelectedAssets([
         {
@@ -528,14 +565,8 @@ export default function AdminAppRelease() {
     setCustomFileSize("");
   };
 
-  // [364] 下载直链会作为 href 渲染：只允许 http/https，杜绝 javascript: / data: 存储型 XSS
-  const isSafeDownloadUrl = (value: string) => {
-    try {
-      return /^https?:$/u.test(new URL(value).protocol);
-    } catch {
-      return false;
-    }
-  };
+  // [364] 下载直链会作为 href 渲染：只允许绝对的 http/https，杜绝 javascript: / data: 存储型 XSS
+  const isSafeDownloadUrl = (value: string) => safeDownloadUrl(value, { absolute: true }) !== undefined;
   const handleUnpublish = async () => {
     // [363] 该接口会清空全部发布记录且不可恢复：文案必须如实说明，不能让人误以为只是下架单个版本
     if (!window.confirm("确定要清空当前的全部课表发布记录吗？该操作不可恢复，清空后客户端将无法通过此源获取更新。")) return;
@@ -546,7 +577,7 @@ export default function AdminAppRelease() {
       });
       setRelease(null);
       setReleases([]);
-      setMessage("所有课表发布记录已成功清空/下架。");
+      setMessage("所有课表发布记录已成功清空。");
       setMessageType("info");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "下架失败。");
@@ -584,9 +615,9 @@ export default function AdminAppRelease() {
             marginBottom: "1rem",
             padding: "0.75rem 1rem",
             borderRadius: "8px",
-            background: messageType === "error" ? "#fef2f2" : messageType === "success" ? "#ecfdf5" : "#eff6ff",
-            color: messageType === "error" ? "#dc2626" : messageType === "success" ? "#059669" : "#2563eb",
-            border: `1px solid ${messageType === "error" ? "#fecaca" : messageType === "success" ? "#a7f3d0" : "#bfdbfe"}`,
+            background: MESSAGE_TONE[messageType].background,
+            color: MESSAGE_TONE[messageType].color,
+            border: `1px solid ${MESSAGE_TONE[messageType].border}`,
           }}
         >
           {messageType === "error" ? <AlertCircle size={18} /> : <Info size={18} />}
@@ -813,8 +844,9 @@ export default function AdminAppRelease() {
                 }}
                 onClick={() => void handleUnpublish()}
                 disabled={submitting}
+                title="该操作会清空全部课表发布记录（含历史版本），不只是当前版本"
               >
-                <Trash2 size={16} /> 下架此版本
+                <Trash2 size={16} /> 清空全部发布记录
               </button>
             </div>
           </div>
@@ -1241,13 +1273,15 @@ export default function AdminAppRelease() {
                         transition: "all 0.15s ease",
                         cursor: "pointer",
                       }}
-                      onClick={() => toggleSelectApk(file)}
+                      // [365] 复选框的 change 会冒泡成外层 onClick，一次点击会 toggle 两次（净效果等于
+                      // 没切换）。点击落在 checkbox 上时交给它自己的 onChange 处理，外层不再重复切换。
+                      onClick={(e) => { if (e.target instanceof HTMLInputElement) return; toggleSelectApk(file); }}
                     >
                       <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", minWidth: 0, flex: "1 1 260px" }}>
                         <input
                           type="checkbox"
                           checked={isChecked}
-                          onChange={() => toggleSelectApk(file)} // 与外层 onClick 等价，保证键盘触发也能切换
+                          onChange={() => toggleSelectApk(file)}
                           style={{
                             width: "18px",
                             height: "18px",
@@ -1544,7 +1578,9 @@ export default function AdminAppRelease() {
               transition: "all 0.2s ease",
               cursor: "pointer",
             }}
-            onClick={() => setForceUpdate(!forceUpdate)}
+            // [365] 同上：点 checkbox 时由 onChange 按 e.target.checked 更新，外层 onClick 跳过，
+            // 否则一次点击会先取反、再按旧 checked 覆盖回去。
+            onClick={(e) => { if (e.target instanceof HTMLInputElement) return; setForceUpdate(!forceUpdate); }}
           >
             <input
               type="checkbox"
