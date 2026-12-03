@@ -9,8 +9,8 @@
  * Temporary accounts (davcheckadmin / davcheckuser), their drive rows and the
  * uploaded bytes are removed in `finally`, including on assertion failure.
  */
-import fs from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { deleteUserSpaceFile } from "../dist/storage.js";
+import { ADMIN_DRIVE_MAX_BYTES } from "../dist/adminDrive.js";
 import { pool } from "../dist/db.js";
 import {
 	authenticateAdmin,
@@ -22,9 +22,10 @@ import {
 } from "../dist/repository.js";
 
 const BASE = process.env.WEBDAV_E2E_BASE ?? "http://127.0.0.1:5190";
-const ADMIN = { username: "davcheckadmin", password: "DavCheck!2026", displayName: "DAV Check Admin" };
-const USER = { account: "davcheckuser", nickname: "DAV Check User", password: "DavCheck!2026", email: "davcheck@example.com" };
-const USER_SPACE_DIR = fileURLToPath(new URL("../../../uploads/user-space/", import.meta.url));
+// 口令允许环境变量覆盖：默认值只是本机联调用的临时账号，不承载任何生产凭据。
+const E2E_PASSWORD = process.env.WEBDAV_E2E_PASSWORD ?? "DavCheck!2026";
+const ADMIN = { username: process.env.WEBDAV_E2E_ADMIN ?? "davcheckadmin", password: E2E_PASSWORD, displayName: "DAV Check Admin" };
+const USER = { account: process.env.WEBDAV_E2E_USER ?? "davcheckuser", nickname: "DAV Check User", password: E2E_PASSWORD, email: "davcheck@example.com" };
 
 let passed = 0;
 // Set while the feature toggle is disabled, so a failed assertion still restores
@@ -58,34 +59,50 @@ const lockInfo = `<?xml version="1.0" encoding="utf-8"?>
 <d:lockinfo xmlns:d="DAV:"><d:lockscope><d:exclusive/></d:lockscope><d:locktype><d:write/></d:locktype><d:owner><d:href>e2e</d:href></d:owner></d:lockinfo>`;
 
 async function cleanup() {
+	const failures = [];
 	if (restoreFeatures) {
-		await restoreFeatures().catch((error) => console.error("restore features failed:", error));
-		restoreFeatures = null;
-	}
-	const adminRows = await pool.query("SELECT id FROM admin_users WHERE username = ?", [ADMIN.username]);
-	for (const row of adminRows[0]) {
-		const adminId = Number(row.id);
-		const nodes = await pool.query("SELECT storage_key FROM drive_nodes WHERE owner_type = 'admin' AND owner_id = ? AND storage_key IS NOT NULL", [adminId]);
-		for (const node of nodes[0]) {
-			await fs.rm(`${USER_SPACE_DIR}${node.storage_key}`, { force: true }).catch(() => {});
+		// 仅在恢复真的成功后才清空：PATCH 返回非 200 不能当作成功
+		try {
+			await restoreFeatures();
+			restoreFeatures = null;
+		} catch (error) {
+			failures.push(error);
 		}
-		await pool.execute("DELETE FROM drive_locks WHERE owner_type = 'admin' AND owner_id = ?", [adminId]).catch(() => {});
-		await pool.execute("DELETE FROM drive_nodes WHERE owner_type = 'admin' AND owner_id = ?", [adminId]).catch(() => {});
-		await pool.execute("DELETE FROM admin_sessions WHERE user_id = ?", [adminId]).catch(() => {});
-		await deleteAdminUser(adminId).catch(() => {});
 	}
-	const userRows = await pool.query("SELECT id FROM comment_users WHERE account = ?", [USER.account]);
-	for (const row of userRows[0]) {
-		const userId = Number(row.id);
-		const nodes = await pool.query("SELECT storage_key FROM drive_nodes WHERE owner_type = 'user' AND owner_id = ? AND storage_key IS NOT NULL", [userId]);
-		for (const node of nodes[0]) {
-			await fs.rm(`${USER_SPACE_DIR}${node.storage_key}`, { force: true }).catch(() => {});
+	// 两段清理互相独立：管理员段失败也要照常清理注册用户段
+	try {
+		const adminRows = await pool.query("SELECT id FROM admin_users WHERE username = ?", [ADMIN.username]);
+		for (const row of adminRows[0]) {
+			const adminId = Number(row.id);
+			const nodes = await pool.query("SELECT storage_key FROM drive_nodes WHERE owner_type = 'admin' AND owner_id = ? AND storage_key IS NOT NULL", [adminId]);
+			for (const node of nodes[0]) {
+				await deleteUserSpaceFile(node.storage_key).catch(() => {});
+			}
+			await pool.execute("DELETE FROM drive_locks WHERE owner_type = 'admin' AND owner_id = ?", [adminId]).catch(() => {});
+			await pool.execute("DELETE FROM drive_nodes WHERE owner_type = 'admin' AND owner_id = ?", [adminId]).catch(() => {});
+			await pool.execute("DELETE FROM admin_sessions WHERE user_id = ?", [adminId]).catch(() => {});
+			await deleteAdminUser(adminId).catch(() => {});
 		}
-		await pool.execute("DELETE FROM drive_locks WHERE owner_type = 'user' AND owner_id = ?", [userId]).catch(() => {});
-		await pool.execute("DELETE FROM drive_nodes WHERE owner_type = 'user' AND owner_id = ?", [userId]).catch(() => {});
-		await pool.execute("DELETE FROM comment_sessions WHERE user_id = ?", [userId]).catch(() => {});
-		await deleteCommentUser(userId).catch(() => {});
+	} catch (error) {
+		failures.push(error);
 	}
+	try {
+		const userRows = await pool.query("SELECT id FROM comment_users WHERE account = ?", [USER.account]);
+		for (const row of userRows[0]) {
+			const userId = Number(row.id);
+			const nodes = await pool.query("SELECT storage_key FROM drive_nodes WHERE owner_type = 'user' AND owner_id = ? AND storage_key IS NOT NULL", [userId]);
+			for (const node of nodes[0]) {
+				await deleteUserSpaceFile(node.storage_key).catch(() => {});
+			}
+			await pool.execute("DELETE FROM drive_locks WHERE owner_type = 'user' AND owner_id = ?", [userId]).catch(() => {});
+			await pool.execute("DELETE FROM drive_nodes WHERE owner_type = 'user' AND owner_id = ?", [userId]).catch(() => {});
+			await pool.execute("DELETE FROM comment_sessions WHERE user_id = ?", [userId]).catch(() => {});
+			await deleteCommentUser(userId).catch(() => {});
+		}
+	} catch (error) {
+		failures.push(error);
+	}
+	if (failures.length) throw new AggregateError(failures, "cleanup failed");
 }
 
 async function run() {
@@ -102,10 +119,14 @@ async function run() {
 	const featureSession = await authenticateAdmin(ADMIN.username, ADMIN.password);
 	const featureHeaders = { Authorization: `Bearer ${featureSession.token}`, "Content-Type": "application/json" };
 	const originalFeatures = JSON.parse((await call("GET", "/api/admin/features", { headers: featureHeaders })).text);
+	// 恢复目标必须始终是最初读到的配置。下面「功能开关」用例会反复切换开关，
+	// 若那时按当前状态重新注册 restoreFeatures，用户原本关闭的开关就会被永久改成开启。
+	restoreFeatures = async () => {
+		// call() 对 4xx/5xx 不抛错，必须显式检查，否则恢复失败会被当成成功
+		const restored = await call("PATCH", "/api/admin/features", { headers: featureHeaders, body: JSON.stringify(originalFeatures) });
+		if (restored.status !== 200) throw new Error(`恢复功能开关失败：HTTP ${restored.status} ${restored.text.slice(0, 200)}`);
+	};
 	if (originalFeatures.webdavEnabled !== true) {
-		restoreFeatures = async () => {
-			await call("PATCH", "/api/admin/features", { headers: featureHeaders, body: JSON.stringify(originalFeatures) });
-		};
 		const enabled = await call("PATCH", "/api/admin/features", { headers: featureHeaders, body: JSON.stringify({ ...originalFeatures, webdavEnabled: true }) });
 		check(enabled.status === 200 && JSON.parse(enabled.text).webdavEnabled === true, `测试前开启 WebDAV（实际 ${enabled.status}）`);
 	}
@@ -196,7 +217,7 @@ async function run() {
 	check(Array.isArray(listing.items), "用户列表返回 items 数组");
 	check(listing.items.some((item) => item.path === "/user-file.txt"), `根目录列表包含刚写入的文件（实际 ${(listing.items ?? []).map((item) => item.path).join(",") || "空"}）`);
 	check((listing.webdav?.url ?? "").endsWith("/dav"), `用户列表返回 WebDAV 地址（实际 ${listing.webdav?.url}）`);
-	check(typeof listing.quota?.usedBytes === "number" && listing.quota.limitBytes > 0, "用户列表返回配额");
+	check(typeof listing.quota?.usedBytes === "number" && typeof listing.quota?.limitBytes === "number" && listing.quota.limitBytes > 0, "用户列表返回配额");
 
 	res = await call("POST", "/api/user/drive/folder", { headers: { ...bearer, "Content-Type": "application/json" }, body: JSON.stringify({ name: "json-folder" }) });
 	check(res.status === 201, `JSON 创建目录返回 201（实际 ${res.status}）`);
@@ -227,12 +248,14 @@ async function run() {
 	const adminListing = JSON.parse(res.text);
 	check(Array.isArray(adminListing.items), "管理员列表返回 items 数组");
 	check((adminListing.webdav?.username ?? "") === ADMIN.username, `管理员 WebDAV 用户名为 admin（实际 ${adminListing.webdav?.username}）`);
-	check(adminListing.quota?.limitBytes === 2 * 1024 * 1024 * 1024, `管理员配额为 2GB（实际 ${adminListing.quota?.limitBytes}）`);
+	check(adminListing.quota?.limitBytes === ADMIN_DRIVE_MAX_BYTES, `管理员配额为 2GB（实际 ${adminListing.quota?.limitBytes}）`);
 
 	// 功能开关：关闭后注册用户的 WebDAV 与网页接口都应 403，管理员不受影响。
 	const adminJson = { Authorization: `Bearer ${adminSession.token}`, "Content-Type": "application/json" };
 	const before = JSON.parse((await call("GET", "/api/admin/features", { headers: { Authorization: `Bearer ${adminSession.token}` } })).text);
-	restoreFeatures = async () => {
+	// 这里只把开关复原到「本段开始时」的状态（测试前提是开启），供后续用例继续跑；
+	// 真正的全局恢复仍由上面基于 originalFeatures 注册的 restoreFeatures 在 finally 完成。
+	const restoreFeatureSwitch = async () => {
 		await call("PATCH", "/api/admin/features", { headers: adminJson, body: JSON.stringify(before) });
 	};
 	res = await call("PATCH", "/api/admin/features", { headers: adminJson, body: JSON.stringify({ ...before, webdavEnabled: false }) });
@@ -243,8 +266,8 @@ async function run() {
 	check(res.status === 403, `关闭后用户网页接口返回 403（实际 ${res.status}）`);
 	res = await call("PROPFIND", "/dav", { auth: adminAuth, headers: { Depth: "0" } });
 	check(res.status === 207, `关闭后管理员 DAV 仍可用（实际 ${res.status}）`);
-	await restoreFeatures();
-	restoreFeatures = null;
+	await restoreFeatureSwitch();
+	// 不在这里清空 restoreFeatures：全局恢复必须留到 finally，否则原始配置仍会丢。
 	res = await call("PROPFIND", "/dav", { auth: userAuth, headers: { Depth: "0" } });
 	check(res.status === 207, `恢复开关后用户 DAV 返回 207（实际 ${res.status}）`);
 
@@ -262,7 +285,11 @@ try {
 	console.error(error);
 	process.exitCode = 1;
 } finally {
-	await cleanup().catch((error) => console.error("cleanup failed:", error));
+	// 清理失败必须污染退出码，否则 CI 会在遗留临时账号/文件的情况下报成功
+	await cleanup().catch((error) => {
+		console.error("cleanup failed:", error);
+		process.exitCode = 1;
+	});
 	// fetch keeps keep-alive sockets, so the pool alone does not release the loop.
 	await pool.end().catch(() => {});
 	process.exit(process.exitCode ?? 0);
