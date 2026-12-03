@@ -1,4 +1,4 @@
-import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import mysql from "mysql2/promise";
 import { config } from "../config.js";
 import { ACTIVITY_SERVICE_POINTS, KB_DEFAULTS } from "./constants.js";
@@ -70,6 +70,11 @@ export async function getUserRegistrationInfo(
 /**
  * 记录单条业务行为事件（幂等写入）
  * 若该用户针对同类业务的幂等键已存在，直接返回 false，不重复计分
+ *
+ * 计分是「尽力而为」的旁路：失败只打日志并返回 false，绝不向上抛。
+ * 原因见 service.ts:118-141 —— recordWhitelistActivity 有 6 个调用点，
+ * 其中 5 个是 `void recordWhitelistActivity({...})`，没有 catch；
+ * 这里一旦 throw 就是未处理的 Promise rejection，会打挂 node 进程。
  */
 export async function insertActivityEvent(
 	event: ActivityEventInput,
@@ -84,6 +89,7 @@ export async function insertActivityEvent(
 		);
 		return result.affectedRows > 0;
 	} catch (error) {
+		// 只有连接级/语法级错误才算异常；重复键已由 INSERT IGNORE 吞掉，affectedRows=0
 		console.warn("[kb-activity] insertActivityEvent error:", error);
 		return false;
 	}
@@ -99,7 +105,6 @@ export async function incrementDailyServiceScore(
 	type: ActivityType,
 	connection?: PoolConnection,
 ): Promise<void> {
-	const conn = connection ?? pool;
 	const points = ACTIVITY_SERVICE_POINTS[type] ?? 1;
 
 	// 字段映射
@@ -113,6 +118,37 @@ export async function incrementDailyServiceScore(
 	const colName = columnMap[type];
 	if (!colName) return;
 
+	if (connection) {
+		await applyDailyServiceScore(connection, userId, activityDate, colName, points);
+		return;
+	}
+
+	// 未传入连接时必须自建事务：`SELECT ... FOR UPDATE` 的行锁只在事务内有效，
+	// 在 autocommit 连接上它会在语句结束时立即释放，两个并发请求会读到相同的
+	// category_score / total_service_score 并各自加满，突破每日 4/8 分硬上限。
+	const conn = await pool.getConnection();
+	try {
+		await conn.beginTransaction();
+		await applyDailyServiceScore(conn, userId, activityDate, colName, points);
+		await conn.commit();
+	} catch (error) {
+		await conn.rollback();
+		throw error;
+	} finally {
+		conn.release();
+	}
+}
+
+/**
+ * `incrementDailyServiceScore` 的实际写入逻辑，必须在事务连接上调用。
+ */
+async function applyDailyServiceScore(
+	conn: PoolConnection,
+	userId: number,
+	activityDate: string,
+	colName: string,
+	points: number,
+): Promise<void> {
 	// 先确保当天记录存在
 	await conn.execute(
 		`INSERT INTO user_activity_daily (user_id, activity_date, rule_version)
@@ -208,11 +244,18 @@ export async function getDailyActivitiesForPast30Days(
 	}));
 }
 
+/**
+ * 格式化为 MySQL DATETIME 字符串，口径必须与会话时区一致。
+ * 历史实现用 `toISOString()` 写入 UTC，而本表其它写入走 `NOW()`（会话时区，
+ * 生产为本地时区），读回时 service 侧又按本地时间解析，导致 activated_at /
+ * grace_started_at 整体偏移时区差（Asia/Shanghai 为 8 小时），资格宽限期算错。
+ */
 function formatMysqlDatetime(val: Date | string | null | undefined): string | null {
 	if (!val) return null;
 	const d = typeof val === "object" ? val : new Date(val);
 	if (Number.isNaN(d.getTime())) return null;
-	return d.toISOString().slice(0, 19).replace("T", " ");
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 /**
@@ -594,7 +637,7 @@ export async function updateLibrary(
 ): Promise<boolean> {
 	const conn = connection ?? pool;
 	const updates: string[] = [];
-	const values: any[] = [];
+	const values: Array<string | number | boolean> = [];
 
 	if (data.title !== undefined) { updates.push("title = ?"); values.push(data.title.trim()); }
 	if (data.description !== undefined) { updates.push("description = ?"); values.push(data.description.trim()); }
@@ -992,6 +1035,9 @@ export async function softDeleteDocumentTree(
 	// 查找所有后代 ID
 	const descendants: number[] = [documentId];
 	const queue: number[] = [documentId];
+	// parent_id 出现环（并发移动等脏数据）时，没有 visited 会让 queue 无限增长、
+	// 死循环并把数据库打爆
+	const visited = new Set<number>([documentId]);
 
 	while (queue.length > 0) {
 		const current = queue.shift()!;
@@ -1001,6 +1047,8 @@ export async function softDeleteDocumentTree(
 		);
 		for (const row of childRows as RowDataPacket[]) {
 			const cid = Number(row.id);
+			if (visited.has(cid)) continue;
+			visited.add(cid);
 			descendants.push(cid);
 			queue.push(cid);
 		}
@@ -1019,27 +1067,65 @@ export async function restoreDocumentTree(
 	documentId: number,
 	connection?: PoolConnection,
 ): Promise<void> {
-	const conn = connection ?? pool;
-	const descendants: number[] = [documentId];
-	const queue: number[] = [documentId];
-
-	while (queue.length > 0) {
-		const current = queue.shift()!;
-		const [childRows] = await conn.query<RowDataPacket[]>(
-			"SELECT id FROM kb_documents WHERE parent_id = ? AND deleted_at IS NOT NULL",
-			[current],
+	// 「先递归查后代、再一条 UPDATE 恢复」必须是原子的：中间若有人把某个子节点删进回收站，
+	// 会被这条 UPDATE 一起恢复成可见状态，出现用户没操作过的文档回到列表。
+	const restoreOn = async (conn: PoolConnection | Pool) => {
+		// 以根节点自身的删除时间作为下界：softDeleteDocumentTree 用一条 UPDATE 把整棵子树的
+		// deleted_at 写成同一个 NOW()，所以「随父删除」的后代时间戳与根节点相同；更早被用户
+		// 单独删进回收站的后代时间戳更小，属于独立的一次删除，不能跟着父节点一起被恢复。
+		// 下界用子查询而不是把 deleted_at 读回 JS 再传参，避免 DATETIME 与时区往返失真。
+		const [rootRows] = await conn.query<RowDataPacket[]>(
+			"SELECT deleted_at FROM kb_documents WHERE id = ?",
+			[documentId],
 		);
-		for (const row of childRows as RowDataPacket[]) {
-			const cid = Number(row.id);
-			descendants.push(cid);
-			queue.push(cid);
+		if (((rootRows as RowDataPacket[])[0]?.deleted_at ?? null) === null) {
+			// 根节点本来就不在回收站，恢复是幂等空操作
+			return;
 		}
-	}
 
-	await conn.query(
-		"UPDATE kb_documents SET deleted_at = NULL WHERE id IN (?)",
-		[descendants],
-	);
+		const descendants: number[] = [documentId];
+		const queue: number[] = [documentId];
+		// 同 softDeleteDocumentTree：parent_id 成环时必须靠 visited 终止
+		const visited = new Set<number>([documentId]);
+
+		while (queue.length > 0) {
+			const current = queue.shift()!;
+			const [childRows] = await conn.query<RowDataPacket[]>(
+				`SELECT id FROM kb_documents
+				 WHERE parent_id = ? AND deleted_at IS NOT NULL
+				   AND deleted_at >= (SELECT deleted_at FROM kb_documents WHERE id = ?)`,
+				[current, documentId],
+			);
+			for (const row of childRows as RowDataPacket[]) {
+				const cid = Number(row.id);
+				if (visited.has(cid)) continue;
+				visited.add(cid);
+				descendants.push(cid);
+				queue.push(cid);
+			}
+		}
+
+		await conn.query(
+			"UPDATE kb_documents SET deleted_at = NULL WHERE id IN (?)",
+			[descendants],
+		);
+	};
+
+	if (connection) {
+		await restoreOn(connection);
+		return;
+	}
+	const conn = await pool.getConnection();
+	try {
+		await conn.beginTransaction();
+		await restoreOn(conn);
+		await conn.commit();
+	} catch (error) {
+		await conn.rollback();
+		throw error;
+	} finally {
+		conn.release();
+	}
 }
 
 /**
@@ -1096,7 +1182,21 @@ export async function moveDocumentNode(
 }
 
 /**
- * 知识库全文检索 (MySQL ngram 全文索引 + LIKE 降级兼容)
+ * 转义 LIKE 模式里的通配符。
+ * 用户输入的 `%`、`_`、`!` 若不转义会被当成通配符，产生远超预期的宽泛匹配
+ * （例如输入 `_` 即可命中任意单字符位置），转义后按字面量匹配。
+ * 转义符选 `!` 而不是反斜杠，避免 MySQL 字符串字面量里反斜杠再次转义的问题。
+ */
+function escapeLikePattern(input: string): string {
+	return input.replace(/[!%_]/g, (ch) => `!${ch}`);
+}
+
+/**
+ * 知识库全文检索（当前实现为 LIKE 子串匹配）
+ * 注意：`kb_revisions` 的 FULLTEXT 索引用的是 MySQL 默认分词器（生产库没有 ngram，
+ * 见 database/schema.sql 中 ft_revision_search 的说明），因此这里无法改成
+ * `MATCH ... AGAINST` 来获得中文子串检索；前置通配符 `%kw%` 也无法命中普通索引，
+ * 数据量增长后需要改为独立检索引擎。
  */
 export async function searchUserAccessibleDocuments(
 	userId: number,
@@ -1116,8 +1216,9 @@ export async function searchUserAccessibleDocuments(
 		queryParams.push(libraryId);
 	}
 
-	// 匹配参数
-	queryParams.push(`%${cleanQ}%`, `%${cleanQ}%`);
+	// 匹配参数（LIKE 元字符需转义，否则用户输入会被当成通配符）
+	const likePattern = `%${escapeLikePattern(cleanQ)}%`;
+	queryParams.push(likePattern, likePattern);
 
 	const [rows] = await conn.query<RowDataPacket[]>(
 		`SELECT d.id AS document_id,
@@ -1135,7 +1236,7 @@ export async function searchUserAccessibleDocuments(
 		   AND d.deleted_at IS NULL
 		   AND k.deleted_at IS NULL
 		   ${libFilter}
-		   AND (r.title LIKE ? OR r.markdown LIKE ?)
+		   AND (r.title LIKE ? ESCAPE '!' OR r.markdown LIKE ? ESCAPE '!')
 		 ORDER BY d.updated_at DESC
 		 LIMIT 50`,
 		queryParams,
@@ -1255,16 +1356,54 @@ export async function bindAttachmentsToRevision(
 	connection?: PoolConnection,
 ): Promise<void> {
 	if (!attachmentIds.length) return;
-	const conn = connection ?? pool;
-	const values = attachmentIds.map((id) => [revisionId, id]);
-	await conn.query(
-		"INSERT IGNORE INTO kb_revision_attachments (revision_id, attachment_id) VALUES ?",
-		[values],
-	);
-	await conn.query(
-		"UPDATE kb_attachments SET status = 'bound' WHERE id IN (?)",
-		[attachmentIds],
-	);
+
+	const bindOn = async (conn: PoolConnection | Pool) => {
+		const [revRows] = await conn.query<RowDataPacket[]>(
+			"SELECT document_id FROM kb_revisions WHERE id = ?",
+			[revisionId],
+		);
+		const revision = (revRows as RowDataPacket[])[0];
+		if (!revision) throw new Error(`revision ${revisionId} 不存在`);
+		const documentId = Number(revision.document_id);
+
+		// 附件必须归属该 revision 所在文档：否则任意调用方都能把别人的附件挂到自己的
+		// revision 上（借公开快照/分享链接读他人文件），或把他人附件状态改成 bound。
+		const [ownedRows] = await conn.query<RowDataPacket[]>(
+			"SELECT id FROM kb_attachments WHERE document_id = ? AND status <> 'marked_delete' AND id IN (?)",
+			[documentId, attachmentIds],
+		);
+		const ownedIds = (ownedRows as RowDataPacket[]).map((r) => Number(r.id));
+		if (ownedIds.length !== new Set(attachmentIds).size) {
+			throw new Error("存在不属于该文档或已标记删除的附件，绑定已中止");
+		}
+
+		// 不再用 INSERT IGNORE 静默吞掉重复/冲突：插入与状态更新必须原子，否则会出现
+		// 「关联行没写进去但附件已被标成 bound」的半成品。
+		await conn.query(
+			"INSERT INTO kb_revision_attachments (revision_id, attachment_id) VALUES ?",
+			[ownedIds.map((id) => [revisionId, id])],
+		);
+		await conn.query(
+			"UPDATE kb_attachments SET status = 'bound' WHERE id IN (?)",
+			[ownedIds],
+		);
+	};
+
+	if (connection) {
+		await bindOn(connection);
+		return;
+	}
+	const conn = await pool.getConnection();
+	try {
+		await conn.beginTransaction();
+		await bindOn(conn);
+		await conn.commit();
+	} catch (error) {
+		await conn.rollback();
+		throw error;
+	} finally {
+		conn.release();
+	}
 }
 
 /**
@@ -1350,7 +1489,7 @@ export async function listDocumentAccessEntries(
 		username: String(r.account),
 		nickname: String(r.nickname || r.account),
 		avatar: String(r.avatar || ""),
-		role: r.role as "editor" | "commenter" | "viewer",
+		role: r.role as KbDocumentAccessItem["role"],
 		createdAt: String(r.created_at),
 	}));
 }
@@ -1424,7 +1563,7 @@ export async function getPublicDocumentSnapshot(
 		 WHERE d.id = ? AND d.deleted_at IS NULL AND k.deleted_at IS NULL`,
 		[documentId],
 	);
-	if (!row || !row.published_revision_id) return null;
+	if (!row) return null;
 
 	let tags: string[] = [];
 	try {

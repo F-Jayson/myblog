@@ -1,21 +1,15 @@
-import type { PoolConnection } from "mysql2/promise";
-import type { RowDataPacket, ResultSetHeader } from "mysql2";
-import { ACTIVITY_SERVICE_POINTS, KB_DEFAULTS } from "./constants.js";
-import type {
-	ActivityEventInput,
-	ActivityType,
-	EntitlementStatus,
-	KbEligibilityResponse,
-	KbEntitlement,
-	UserActivityDailyRecord,
-} from "./types.js";
+import { KB_DEFAULTS } from "./constants.js";
+import type { EntitlementStatus } from "./types.js";
 
 /**
- * 判断注册时间是否严格超过 30 × 24 小时
- * 严禁使用整数天数或 >= 30 天替代
+ * 判断注册时间是否严格超过 KB_DEFAULTS.AGE_REQUIREMENT_MS（当前为 14 × 24 小时）
+ * 严禁使用整数天数或 >= N 天替代
  */
 export function isRegistrationAgeQualified(createdAt: Date | string | number, now = new Date()): boolean {
-	const createdMs = typeof createdAt === "object" ? createdAt.getTime() : new Date(createdAt).getTime();
+	// 不能用 typeof === "object" 判 Date：`typeof null` 也是 "object"，
+	// 注册时间为 null 时会走进 createdAt.getTime() 抛 TypeError 而不是按未达标处理
+	if (createdAt === null || createdAt === undefined) return false;
+	const createdMs = createdAt instanceof Date ? createdAt.getTime() : new Date(createdAt).getTime();
 	if (Number.isNaN(createdMs)) return false;
 	const diffMs = now.getTime() - createdMs;
 	return diffMs > KB_DEFAULTS.AGE_REQUIREMENT_MS;
@@ -33,7 +27,8 @@ export function calculateActivityScore(d: number, u: number, w: number): number 
 }
 
 /**
- * 活跃达标综合判断：score >= 70 且 D >= 12 且 S >= 8 且 W >= 3
+ * 活跃达标综合判断：score >= SCORE_PASS_THRESHOLD 且 D >= MIN_LOGIN_DAYS_D
+ * 且 S >= MIN_SERVICE_DAYS_S 且 W >= MIN_TIME_WINDOWS_W
  */
 export function isActivityQualified(score: number, d: number, s: number, w: number): boolean {
 	return score >= KB_DEFAULTS.SCORE_PASS_THRESHOLD &&
@@ -43,7 +38,7 @@ export function isActivityQualified(score: number, d: number, s: number, w: numb
 }
 
 /**
- * 计算给定日期相对于截至日期的窗口段位 (1-7天: 段0, 8-14天: 段1, 15-21天: 段2, 22-30天: 段3)
+ * 计算给定日期相对于截至日期的窗口段位 (偏移 0-6 天: 段0, 7-13 天: 段1, 14-20 天: 段2, 21-29 天: 段3)
  */
 export function getWindowIndexForDayOffset(dayOffsetFromCutoff: number): number | null {
 	if (dayOffsetFromCutoff >= 0 && dayOffsetFromCutoff < 7) return 0;
@@ -98,7 +93,13 @@ export function computeEntitlementStatus(params: {
 		if (!graceStart) {
 			graceStart = now.toISOString();
 		}
-		const graceStartMs = typeof graceStart === "object" ? graceStart.getTime() : new Date(graceStart).getTime();
+		const graceStartMs = graceStart instanceof Date ? graceStart.getTime() : new Date(graceStart).getTime();
+		// grace_started_at 解析失败（脏数据 / 手工改库）时不能当成「宽限已过期」，
+		// 否则刚跌落的用户会被直接判成 read_only，宽限期凭空消失。此时按「从现在起算」重置。
+		if (Number.isNaN(graceStartMs)) {
+			graceStart = now.toISOString();
+			return { status: "grace", graceStartedAt: graceStart };
+		}
 		const graceElapsed = now.getTime() - graceStartMs;
 
 		if (graceElapsed <= KB_DEFAULTS.GRACE_PERIOD_MS) {
@@ -130,21 +131,27 @@ export function generateMissingConditions(params: {
 	const missing: string[] = [];
 	if (!params.isAgeQualified) {
 		const requiredAgeDays = Math.round(KB_DEFAULTS.AGE_REQUIREMENT_MS / (24 * 3600 * 1000));
-		const remainingHours = Math.max(1, Math.ceil((KB_DEFAULTS.AGE_REQUIREMENT_MS - params.ageMs) / (3600 * 1000)));
-		const remainingDays = Math.ceil(remainingHours / 24);
-		missing.push(`注册时间未达严格 ${requiredAgeDays} 天门槛（还差约 ${remainingDays} 天 / ${remainingHours} 小时）`);
+		// ageMs 可能是 NaN（注册时间解析失败）。Math.max(1, NaN) 仍是 NaN，
+		// 会直接拼出「还差约 NaN 天 / NaN 小时」，所以非有限数时只给门槛不给余量。
+		if (!Number.isFinite(params.ageMs)) {
+			missing.push(`注册时间未达严格 ${requiredAgeDays} 天门槛`);
+		} else {
+			const remainingHours = Math.max(1, Math.ceil((KB_DEFAULTS.AGE_REQUIREMENT_MS - params.ageMs) / (3600 * 1000)));
+			const remainingDays = Math.ceil(remainingHours / 24);
+			missing.push(`注册时间未达严格 ${requiredAgeDays} 天门槛（还差约 ${remainingDays} 天 / ${remainingHours} 小时）`);
+		}
 	}
 	if (params.score < KB_DEFAULTS.SCORE_PASS_THRESHOLD) {
 		missing.push(`活跃综合评分未达 ${KB_DEFAULTS.SCORE_PASS_THRESHOLD} 分（当前 ${params.score} 分）`);
 	}
 	if (params.d < KB_DEFAULTS.MIN_LOGIN_DAYS_D) {
-		missing.push(`近 30 个自然日有效登录天数不足 ${KB_DEFAULTS.MIN_LOGIN_DAYS_D} 天（当前 ${params.d} 天）`);
+		missing.push(`近 ${KB_DEFAULTS.ACTIVITY_WINDOW_DAYS} 个自然日有效登录天数不足 ${KB_DEFAULTS.MIN_LOGIN_DAYS_D} 天（当前 ${params.d} 天）`);
 	}
 	if (params.s < KB_DEFAULTS.MIN_SERVICE_DAYS_S) {
-		missing.push(`近 30 个自然日有效服务使用天数不足 ${KB_DEFAULTS.MIN_SERVICE_DAYS_S} 天（当前 ${params.s} 天）`);
+		missing.push(`近 ${KB_DEFAULTS.ACTIVITY_WINDOW_DAYS} 个自然日有效服务使用天数不足 ${KB_DEFAULTS.MIN_SERVICE_DAYS_S} 天（当前 ${params.s} 天）`);
 	}
 	if (params.w < KB_DEFAULTS.MIN_TIME_WINDOWS_W) {
-		missing.push(`近 30 天活跃时间分布段不足 ${KB_DEFAULTS.MIN_TIME_WINDOWS_W} 段（当前覆盖 ${params.w} 段）`);
+		missing.push(`近 ${KB_DEFAULTS.ACTIVITY_WINDOW_DAYS} 天活跃时间分布段不足 ${KB_DEFAULTS.MIN_TIME_WINDOWS_W} 段（当前覆盖 ${params.w} 段）`);
 	}
 	return missing;
 }
