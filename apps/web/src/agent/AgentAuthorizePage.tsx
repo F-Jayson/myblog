@@ -18,6 +18,9 @@ type DeviceInfo = {
 async function readJson<T>(response: Response): Promise<T> {
 	const payload = (await response.json().catch(() => null)) as (T & { error?: string; message?: string }) | null;
 	if (!response.ok) throw new Error(payload?.message || payload?.error || "请求失败");
+	// 2xx 也可能没有 body（网关/代理会吃掉），此时 payload 是 null；
+	// 直接断言成 T 会让调用方在 payload.token 上抛 TypeError，把英文堆栈展示给用户。
+	if (!payload || typeof payload !== "object") throw new Error("服务端返回了空响应，请稍后重试");
 	return payload as T;
 }
 
@@ -48,6 +51,8 @@ export default function AgentAuthorizePage() {
 		setError("");
 		setDone("");
 		if (!code) { setLoading(false); return; }
+		// 换 code 时要立刻回到 loading：否则旧 info 已被清空，界面会闪一帧「code 无效」的空态。
+		setLoading(true);
 		let cancelled = false;
 		void (async () => {
 			try {
