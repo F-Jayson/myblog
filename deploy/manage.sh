@@ -464,8 +464,14 @@ clone_repository_atomically() {
     warn "克隆失败；未修改部署目录。可检查后删除临时目录：${staging_root}"
     return 1
   fi
+  [[ ! -L "${APP_DIR}" ]] || die "部署路径是符号链接，拒绝使用：${APP_DIR}"
   [[ ! -e "${APP_DIR}" ]] || die "克隆期间部署目录被其他进程创建，拒绝覆盖：${APP_DIR}"
-  mv -- "${staging_repo}" "${APP_DIR}"
+  # 检查与 mv 之间仍可能有人抢先建出目录，此时 mv 会把 staging_repo 挪进该目录，
+  # 变成 ${APP_DIR}/repository。mv -T 始终把目标当普通路径，目标已存在就直接失败。
+  if ! mv -T -- "${staging_repo}" "${APP_DIR}"; then
+    warn "部署目录在克隆期间被占用，已放弃切换；未修改部署目录。可检查后删除临时目录：${staging_root}"
+    return 1
+  fi
   rmdir -- "${staging_root}"
 }
 
@@ -1212,6 +1218,14 @@ write_files_nginx_config() {
     die "无法安装文件下载站点配置。"
   fi
   if ! ln -sfn "${target}" "${enabled}"; then
+    # 目标文件已经就位但启用失败时，磁盘上留着新配置却没有符号链接，
+    # 必须回滚到调用前的状态，否则下次部署会看到"半完成"的站点配置。
+    if [[ "${had_target}" == true ]]; then
+      cp -a -- "${backup}" "${target}" || true
+    else
+      rm -f -- "${target}"
+    fi
+    [[ -z "${backup}" ]] || rm -f -- "${backup}"
     die "无法启用文件下载站点。"
   fi
   if ! nginx -t; then
