@@ -1,0 +1,12 @@
+# 构建上下文只该有源码与 tsconfig：其余内容进了上下文就等于泄漏给 daemon/构建缓存。
+# 尤其是 .env（ACCEL_SECRET 就在这里），虽然 COPY 清单没拷它，但没必要送进上下文。
+.env
+.env.*
+node_modules
+dist
+test
+*.log
+*.md
+nginx.conf
+systemd
+.pnpm-store
