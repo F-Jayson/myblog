@@ -560,6 +560,10 @@ img { display: block; max-width: 100%; }
 .auth-submit { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 2.55rem; margin-top: .15rem; border-radius: .55rem; background: var(--primary); color: #fff; font-size: .78rem; font-weight: 750; }
 .auth-submit:hover { filter: saturate(1.08) brightness(1.02); }
 .auth-submit:disabled { cursor: progress; opacity: .65; }
+.auth-oidc-entry { width: 100%; }
+.auth-oidc-page { display: grid; place-items: center; min-height: 100vh; padding: 1rem; }
+.auth-oidc-secondary { min-height: 2.4rem; border-radius: .55rem; background: var(--btn-bg); color: var(--primary); font-size: .78rem; font-weight: 700; }
+.auth-oidc-secondary:disabled { opacity: .65; }
 .auth-dialog-footer { display: flex; align-items: center; justify-content: center; gap: .35rem; margin-top: 1rem; color: var(--faint-text); font-size: .7rem; }
 .auth-dialog-footer button { padding: .2rem; background: transparent; color: var(--primary); font-weight: 700; }
 

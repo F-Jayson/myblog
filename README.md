@@ -99,6 +99,8 @@ pnpm --filter @jayson-blog/api exec tsx src/cli.ts set-admin-password
 
 登录 session 只保存在当前浏览器会话中，退出登录时会撤销服务端 session。
 
+普通用户可以通过 OpenID Connect 接入统一账号中心。Keycloak 设置、旧账号绑定和 WebDAV 使用条件见 [统一账号接入](docs/unified-accounts.md)。
+
 后台新增「智能体授权」页，用来查看和撤销 Cursor 等智能体的连接。智能体写入文章前会打开浏览器授权页，管理员密码只提交给博客 API。接入方式、权限和接口见 [docs/agent-tools.md](docs/agent-tools.md)。
 
 ## WebDAV 云盘

@@ -17,6 +17,7 @@ const ADMIN_PASSWORD_KEYLEN = 64;
 const ADMIN_SESSION_DAYS = 7;
 const COMMENT_PASSWORD_KEYLEN = 64;
 const COMMENT_SESSION_DAYS = 30;
+export const OIDC_ONLY_COMMENT_PASSWORD = "oidc";
 const COMMENT_EMAIL_CODE_TTL_MINUTES = 15;
 export const USER_SPACE_SERVER_LIMIT_BYTES = 30 * 1024 * 1024;
 export const USER_SPACE_CF_LIMIT_BYTES = 50 * 1024 * 1024;
@@ -780,7 +781,7 @@ export async function verifyCommentUserCredentials(accountOrEmail: string, passw
 	const user = { ...mapCommentUser(row), is_active: true, isActive: true };
 	// 非枚举：只把本次校验读到的哈希交给调用方，登录接口的 JSON 不会带出。
 	Object.defineProperty(user, "passwordHash", { value: String(row.password_hash), enumerable: false });
-	return user;
+	return user as typeof user & { readonly passwordHash: string };
 }
 
 export async function getCommentPasswordState(accountOrEmail: string): Promise<{ passwordHash: string; isActive: boolean } | null> {
@@ -802,10 +803,14 @@ export async function authenticateCommentUser(accountOrEmail: string, password: 
 	);
 	const passwordOk = await verifyCommentPassword(password, row ? String(row.password_hash) : null);
 	if (!row || !passwordOk) return null;
+	return createCommentSession(row);
+}
+
+export async function createCommentSession(row: RowDataPacket, connection: mysql.Pool | mysql.PoolConnection = pool) {
 	const user = mapCommentUser(row);
-	await pool.execute("UPDATE comment_users SET last_login_at = NOW() WHERE id = ?", [user.id]);
+	await connection.execute("UPDATE comment_users SET last_login_at = NOW() WHERE id = ?", [user.id]);
 	const token = randomBytes(32).toString("base64url");
-	await pool.execute(`INSERT INTO comment_sessions (token_hash, user_id, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ${COMMENT_SESSION_DAYS} DAY))`, [sessionHash(token), user.id]);
+	await connection.execute(`INSERT INTO comment_sessions (token_hash, user_id, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ${COMMENT_SESSION_DAYS} DAY))`, [sessionHash(token), user.id]);
 	return { token, user: { ...user, lastLoginAt: new Date().toISOString() }, expiresIn: `${COMMENT_SESSION_DAYS}d` };
 }
 
@@ -840,8 +845,12 @@ export async function registerCommentUser(input: {
 	);
 	const [[row]] = await pool.query<RowDataPacket[]>("SELECT * FROM comment_users WHERE id = ? LIMIT 1", [result.insertId]);
 	const user = mapCommentUser(row);
-	void notifyCommentAdmins("有新用户注册", [`账号：${user.account}`, `昵称：${user.nickname}`, `邮箱：${user.email ?? "未填写"}`], "notifyNewUser");
+	notifyNewCommentUser(user);
 	return user;
+}
+
+export function notifyNewCommentUser(user: CommentPrincipal) {
+	void notifyCommentAdmins("有新用户注册", [`账号：${user.account}`, `昵称：${user.nickname}`, `邮箱：${user.email ?? "未填写"}`], "notifyNewUser");
 }
 
 export async function requestCommentEmailCode(email: string, purpose = "注册验证码", scope: EmailCodeScope = "register") {
@@ -890,10 +899,10 @@ async function findCommentUserForRecovery(accountOrEmail: string) {
 	const login = accountOrEmail.trim().toLowerCase();
 	if (!login) return null;
 	const [[row]] = await pool.query<RowDataPacket[]>(
-		"SELECT id, account, email, is_active FROM comment_users WHERE (LOWER(account) = ? OR LOWER(email) = ?) LIMIT 1",
+		"SELECT id, account, email, is_active, password_hash FROM comment_users WHERE (LOWER(account) = ? OR LOWER(email) = ?) LIMIT 1",
 		[login, login],
 	);
-	if (!row) return null;
+	if (!row || row.password_hash === OIDC_ONLY_COMMENT_PASSWORD) return null;
 	return {
 		id: Number(row.id),
 		account: String(row.account),

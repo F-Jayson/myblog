@@ -238,6 +238,26 @@ CREATE TABLE IF NOT EXISTS comment_sessions (
   INDEX idx_comment_sessions_user (user_id)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS comment_oidc_identities (
+  user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  issuer VARBINARY(512) NOT NULL,
+  subject VARBINARY(255) NOT NULL,
+  UNIQUE KEY uq_comment_oidc_identity (issuer, subject),
+  CONSTRAINT fk_comment_oidc_user FOREIGN KEY (user_id) REFERENCES comment_users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS comment_oidc_flows (
+  browser_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL PRIMARY KEY,
+  state VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  nonce VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  pkce_verifier VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  return_to VARCHAR(2048) NOT NULL,
+  callback_used BOOLEAN NOT NULL DEFAULT FALSE,
+  verified_identity JSON NULL,
+  expires_at DATETIME NOT NULL,
+  INDEX idx_comment_oidc_flow_expiry (expires_at)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS comment_email_codes (
   email VARCHAR(190) NOT NULL,
   scope VARCHAR(16) NOT NULL DEFAULT 'register',

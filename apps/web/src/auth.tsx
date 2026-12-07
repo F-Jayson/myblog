@@ -1,5 +1,5 @@
 import { BookOpen, Camera, Check, ImagePlus, KeyRound, LogIn, LogOut, Mail, UserRound, X } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "./api";
 import { CaptchaField } from "./CaptchaField";
@@ -55,6 +55,7 @@ export function useAuth() {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+	const { pathname } = useLocation();
 	const [user, setUser] = useState<PublicUser | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [settings, setSettings] = useState<CommentSettings>(defaultSettings);
@@ -85,6 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 	const showInitialStorageModal = Boolean(
 		user &&
+		pathname !== "/auth/oidc" &&
 		!loading &&
 		user.storageLocationSelected === false &&
 		!storageModalDismissed
@@ -138,6 +140,7 @@ export function UserAvatar({ user, size = 32 }: { user: PublicUser; size?: numbe
 
 function AuthDialog({ open, mode, onModeChange, onClose }: { open: boolean; mode: AuthMode; onModeChange: (mode: AuthMode) => void; onClose: () => void }) {
 	const { settings, features, login, register, resetPassword } = useAuth();
+	const { pathname, search, hash } = useLocation();
 	const [username, setUsername] = useState("");
 	const [nickname, setNickname] = useState("");
 	const [password, setPassword] = useState("");
@@ -181,6 +184,23 @@ function AuthDialog({ open, mode, onModeChange, onClose }: { open: boolean; mode
 	}, [codeCooldown]);
 	if (!open) return null;
 	if ((mode === "login" || mode === "reset") && !features.loginEnabled) return <div className="auth-overlay" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}><section className="auth-dialog" role="dialog" aria-modal="true"><header className="auth-dialog-heading"><div><span className="auth-eyebrow"><UserRound size={14} /> 博客社区</span><h2>登录已关闭</h2></div><button type="button" className="auth-close" title="关闭" aria-label="关闭" onClick={onClose}><X size={19} /></button></header><p className="auth-lead">管理员暂未开放用户登录。</p></section></div>;
+	const oidcStart = `/api/auth/oidc/start?${new URLSearchParams({ returnTo: pathname + search + hash })}`;
+	const registrationOpen = settings.commentRegistrationEnabled && features.registrationEnabled;
+	if (mode === "register" && features.oidcLoginEnabled) {
+		return <div className="auth-overlay" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
+			<section className="auth-dialog" role="dialog" aria-modal="true" aria-labelledby="auth-dialog-title">
+				<header className="auth-dialog-heading">
+					<h2 id="auth-dialog-title">注册统一账号</h2>
+					<button type="button" className="auth-close" aria-label="关闭" onClick={onClose}><X size={19} /></button>
+				</header>
+				{registrationOpen && features.loginEnabled ? <>
+					<p className="auth-lead">在账号中心注册一次，即可登录博客和其他已接入的项目。</p>
+					<a className="auth-submit auth-oidc-entry" href={oidcStart}><UserRound size={17} />前往账号中心</a>
+				</> : <p className="auth-lead">管理员暂未开放用户注册。</p>}
+				<footer className="auth-dialog-footer"><button type="button" onClick={() => onModeChange("login")}>返回登录</button></footer>
+			</section>
+		</div>;
+	}
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
 		setError("");
@@ -256,6 +276,10 @@ function AuthDialog({ open, mode, onModeChange, onClose }: { open: boolean; mode
 		<section className="auth-dialog" role="dialog" aria-modal="true" aria-labelledby="auth-dialog-title">
 			<header className="auth-dialog-heading"><div><span className="auth-eyebrow">{mode === "reset" ? <KeyRound size={14} /> : <UserRound size={14} />} 博客社区</span><h2 id="auth-dialog-title">{title}</h2></div><button type="button" className="auth-close" title="关闭" aria-label="关闭" onClick={onClose}><X size={19} /></button></header>
 			{mode === "login" ? <p className="auth-lead">登录后参与评论、回复和表情互动。</p> : mode === "reset" ? <p className="auth-lead">向账号绑定的邮箱发送验证码。未绑定邮箱的账号无法自助找回，请联系管理员。</p> : <p className="auth-lead">注册一个账号，留下你的头像和昵称。</p>}
+			{mode === "login" && features.oidcLoginEnabled ? <>
+				<a className="auth-submit auth-oidc-entry" href={oidcStart}><LogIn size={17} />使用统一账号登录</a>
+				<p className="auth-lead">也可以用原博客账号登录</p>
+			</> : null}
 			<form className="auth-form" onSubmit={submit}>
 				<label><span>{mode === "reset" ? "账号或邮箱" : "账号"}</span><input autoFocus value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" placeholder={mode === "reset" ? "请输入账号或绑定邮箱" : "请输入账号"} /></label>
 				{mode === "register" ? <label><span>昵称</span><input value={nickname} onChange={(event) => setNickname(event.target.value)} autoComplete="nickname" placeholder="评论区展示的昵称" /></label> : null}
@@ -276,7 +300,7 @@ function AuthDialog({ open, mode, onModeChange, onClose }: { open: boolean; mode
 				{error ? <p className="auth-error" role="alert">{error}</p> : null}
 				<button className="auth-submit" type="submit" disabled={busy}>{mode === "login" ? <LogIn size={17} /> : mode === "reset" ? <KeyRound size={17} /> : <Check size={17} />}{submitLabel}</button>
 			</form>
-			<footer className="auth-dialog-footer">{mode === "login" ? settings.commentRegistrationEnabled && features.registrationEnabled ? <><span>还没有账号？</span><button type="button" onClick={() => onModeChange("register")}>立即注册</button></> : <span>管理员暂未开放用户注册</span> : mode === "reset" ? <><span>想起密码了？</span><button type="button" onClick={() => onModeChange("login")}>返回登录</button></> : features.loginEnabled ? <><span>已有账号？</span><button type="button" onClick={() => onModeChange("login")}>返回登录</button></> : null}</footer>
+			<footer className="auth-dialog-footer">{mode === "login" ? registrationOpen ? <><span>还没有账号？</span><button type="button" onClick={() => onModeChange("register")}>立即注册</button></> : <span>管理员暂未开放用户注册</span> : mode === "reset" ? <><span>想起密码了？</span><button type="button" onClick={() => onModeChange("login")}>返回登录</button></> : features.loginEnabled ? <><span>已有账号？</span><button type="button" onClick={() => onModeChange("login")}>返回登录</button></> : null}</footer>
 		</section>
 	</div>;
 }

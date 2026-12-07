@@ -95,6 +95,7 @@ import { publicRequestOrigin, resolveClientIp } from "./clientIp.js";
 import { ImageRejectedError, promoteStoredImage, sniffImageMime } from "./imageSignature.js";
 import { emailCaptcha } from "./captcha.js";
 import { loginGate } from "./loginThrottle.js";
+import { blogOidcConfig, createCommentOidcRouter } from "./commentOidc.js";
 import { registrationNeedsCaptcha, USER_PASSWORD_MIN_LENGTH } from "./registrationPolicy.js";
 import { KbError } from "./knowledge/errors.js";
 import {
@@ -328,6 +329,7 @@ function auditExcludedRequest(method: string, path: string) {
 	if (
 		path.startsWith("/api/knowledge/") ||
 		path.startsWith("/api/kb-agent/") ||
+		path.startsWith("/api/auth/oidc/") ||
 		path.startsWith("/oauth/") ||
 		path.startsWith("/mcp/") ||
 		path.startsWith("/.well-known/")
@@ -695,9 +697,11 @@ app.use("/oauth", loadCommentUser, remoteOAuthRoutes);
 // Streamable HTTP / SSE 远程知识库 MCP 服务
 app.use("/mcp/knowledge", remoteMcpRouter);
 
+if (blogOidcConfig) app.use("/api/auth/oidc", createCommentOidcRouter(blogOidcConfig, getFeatureSettings));
+
 app.get("/api/features", async (_req, res, next) => {
 	try {
-		res.json(await getFeatureSettings());
+		res.json({ ...await getFeatureSettings(), oidcLoginEnabled: Boolean(blogOidcConfig) });
 	} catch (error) {
 		next(error);
 	}
@@ -732,6 +736,7 @@ app.get(["/api/auth/captcha", "/api/user/auth/captcha"], (req, res) => {
 
 const sendRegistrationEmailCode: RequestHandler = async (req, res, next) => {
 	try {
+		if (blogOidcConfig) { res.status(409).json({ error: "请前往统一账号中心注册" }); return; }
 		const features = await getFeatureSettings();
 		if (!features.registrationEnabled) { res.status(403).json({ error: "用户注册功能未开启" }); return; }
 		const settings = await getCommentSettings();
@@ -748,6 +753,7 @@ app.post("/api/user/auth/send-code", sendRegistrationEmailCode);
 
 const registerCommentAccount: RequestHandler = async (req: RequestWithCommentUser, res, next) => {
 	try {
+		if (blogOidcConfig) { res.status(409).json({ error: "请前往统一账号中心注册" }); return; }
 		const features = await getFeatureSettings();
 		if (!features.registrationEnabled) { res.status(403).json({ error: "用户注册功能未开启" }); return; }
 		const settings = await getCommentSettings();

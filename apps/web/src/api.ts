@@ -86,7 +86,7 @@ function isAbortError(error: unknown) {
 	return typeof error === "object" && error !== null && "name" in error && (error as { name?: unknown }).name === "AbortError";
 }
 
-async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS, origin = API_ORIGIN): Promise<T> {
 	const isUpload = typeof FormData !== "undefined" && init.body instanceof FormData;
 	const waitMs = timeoutMs === REQUEST_TIMEOUT_MS && isUpload ? UPLOAD_TIMEOUT_MS : timeoutMs;
 	const controller = new AbortController();
@@ -98,7 +98,7 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = REQU
 			if (!headers.has("content-type")) headers.set("content-type", "application/json");
 			if (headers.get("content-type")?.includes("application/json")) body = JSON.stringify(body);
 		}
-		const response = await fetch(`${API_ORIGIN}${path}`, { ...init, headers, body, signal: controller.signal });
+		const response = await fetch(`${origin}${path}`, { ...init, headers, body, signal: controller.signal });
 		const text = await response.text();
 		let payload: unknown = null;
 		if (text) { try { payload = JSON.parse(text); } catch { payload = text; } }
@@ -514,6 +514,15 @@ export const api = {
 	},
 	async authLogout() {
 		try { await request<void>("/api/auth/logout", { method: "POST" }); } finally { clearUserToken(); }
+	},
+	async authOidcComplete(input: { action: "login" | "create" } | { action: "bind"; account: string; password: string }) {
+		const result = await request<{ returnTo: string; token: string } | { returnTo: string; canCreate: boolean }>(
+			"/api/auth/oidc/complete", {
+				method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+			}, REQUEST_TIMEOUT_MS, "",
+		);
+		if ("token" in result) putUserToken(result.token);
+		return result;
 	},
 	async commentSettings(): Promise<CommentSettings> {
 		const fallback: CommentSettings = { commentsEnabled: true, commentRegistrationEnabled: true, commentModerationEnabled: false, allowAnonymous: false, emailRegistrationEnabled: false, avatarPresets: [] };

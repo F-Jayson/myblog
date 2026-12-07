@@ -168,6 +168,7 @@ export type FeatureSettings = {
 	commentsEnabled: boolean;
 	registrationEnabled: boolean;
 	loginEnabled: boolean;
+	oidcLoginEnabled?: boolean;
 	imageHostingEnabled: boolean;
 	clipboardEnabled: boolean;
 	userCenterEnabled: boolean;
