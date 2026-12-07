@@ -19,18 +19,5 @@
     </dependencies>
     <build>
         <finalName>jayson-keycloak</finalName>
-        <resources>
-            <resource>
-                <directory>src/main/resources</directory>
-            </resource>
-            <resource>
-                <directory>../../apps/web/public/images/logo</directory>
-                <targetPath>theme/jayson/login/resources/images</targetPath>
-                <includes>
-                    <include>site-light.png</include>
-                    <include>site-dark.png</include>
-                </includes>
-            </resource>
-        </resources>
     </build>
 </project>

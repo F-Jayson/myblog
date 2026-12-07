@@ -12,7 +12,6 @@
     --auth-secondary-hover: #c0e9d6;
     --auth-error: #a02d3f;
     --auth-focus: #189970;
-    --auth-logo: url(../images/site-light.png);
     --auth-shadow: 0 12px 36px rgb(30 68 53 / 0.12);
 }
 
@@ -31,7 +30,6 @@
         --auth-secondary-hover: #2d493d;
         --auth-error: #ffadb4;
         --auth-focus: #86e4bd;
-        --auth-logo: url(../images/site-dark.png);
         --auth-shadow: 0 14px 40px rgb(0 0 0 / 0.35);
     }
 }
@@ -64,7 +62,7 @@ html.login-pf, html.login-pf body {
     display: block;
     width: 2rem;
     height: 2rem;
-    background: var(--auth-logo) center / contain no-repeat;
+    background: url(../images/verification-mark.png) center / contain no-repeat;
 }
 
 .login-pf-page .card-pf {
