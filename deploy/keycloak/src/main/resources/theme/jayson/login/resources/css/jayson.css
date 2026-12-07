@@ -169,3 +169,24 @@ html.login-pf .pf-c-form__helper-text.pf-m-error, .login-pf-page .field-error { 
 #registration-notice:empty { display: none; }
 #registration-notice[data-sent="true"] { color: var(--auth-primary); }
 .registration-back { justify-self: center; font-size: .84rem; }
+
+.registration-avatars {
+    min-width: 0;
+    margin: 0;
+    padding: .65rem;
+    border: 1px solid var(--auth-border);
+    border-radius: .65rem;
+}
+.registration-avatars legend { width: auto; margin: 0; padding: 0 .3rem; border: 0; color: var(--auth-muted); font-size: .86rem; font-weight: 700; }
+.registration-avatars [hidden] { display: none !important; }
+.registration-avatar-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+.registration-avatar-preview { width: 2.85rem; height: 2.85rem; border-radius: 50%; background: var(--auth-secondary); overflow: hidden; }
+.registration-avatar-preview img, .registration-avatar-presets img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.registration-avatar-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.registration-avatar-actions .registration-secondary { min-height: 2rem; }
+.registration-avatar-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(2rem, 1fr)); gap: .3rem; margin-top: .55rem; max-height: 8rem; overflow: auto; }
+.registration-avatar-presets:empty { display: none; }
+.registration-avatar-presets button { width: 2rem; height: 2rem; padding: 0; border: 2px solid transparent; border-radius: 50%; background: var(--auth-field); overflow: hidden; }
+.registration-avatar-presets button:hover, .registration-avatar-presets button[aria-pressed="true"] { border-color: var(--auth-focus); }
+#registration-avatar-status { margin: .45rem 0 0; color: var(--auth-muted); font-size: .8rem; }
+#registration-avatar-status:empty { display: none; }

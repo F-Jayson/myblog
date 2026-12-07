@@ -6,6 +6,8 @@ const {
     KEYCLOAK_ADMIN_USER,
     KEYCLOAK_ADMIN_PASSWORD,
     KEYCLOAK_REALM_BACKUP,
+    JAYSON_AVATAR_BLOG_ORIGIN,
+    JAYSON_AVATAR_CLIENT_ID,
 } = process.env;
 const provider = "jayson-registration-email-code";
 const registrationFlow = "Jayson registration";
@@ -41,13 +43,34 @@ if (!providers.some((item) => item.id === provider)) throw new Error("Install th
 const profileScope = scopes.find((scope) => scope.name === "profile");
 if (!profileScope) throw new Error("The realm has no profile client scope");
 const mapperPath = `/client-scopes/${profileScope.id}/protocol-mappers/models`;
-const existingNicknames = (await api(mapperPath)).filter((mapper) => mapper.config?.["claim.name"] === "nickname");
-if (existingNicknames.some((mapper) => mapper.config["user.attribute"] !== "nickname")) throw new Error("A different nickname mapper is already configured");
+const avatarOrigin = JAYSON_AVATAR_BLOG_ORIGIN || realm.attributes?.jaysonAvatarBlogOrigin;
+const avatarClientId = JAYSON_AVATAR_CLIENT_ID || realm.attributes?.jaysonAvatarClientId || "jayson-blog";
+if (avatarOrigin) {
+    const url = new URL(avatarOrigin);
+    if (url.origin !== avatarOrigin || (url.protocol !== "https:" &&
+        !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))) {
+        throw new Error("Set JAYSON_AVATAR_BLOG_ORIGIN to the blog's public origin");
+    }
+    const clients = await api(`/clients?clientId=${encodeURIComponent(avatarClientId)}`);
+    if (!clients.some((client) => client.clientId === avatarClientId && !client.publicClient)) throw new Error("The avatar client must be a confidential client");
+}
+const mappers = await api(mapperPath);
+const wantedMappers = [{ claim: "nickname", attribute: "nickname", userInfo: true }];
+if (avatarOrigin) wantedMappers.push(
+    { claim: "picture", attribute: "picture", userInfo: true },
+    { claim: "jayson_avatar_source", attribute: "jayson_registration_picture_source", userInfo: false },
+);
+for (const { claim, attribute } of wantedMappers) {
+    if (mappers.some((mapper) => mapper.config?.["claim.name"] === claim && mapper.config["user.attribute"] !== attribute)) {
+        throw new Error(`A different ${claim} mapper is already configured`);
+    }
+}
 
 if (KEYCLOAK_REALM_BACKUP) {
     writeFileSync(KEYCLOAK_REALM_BACKUP, JSON.stringify({
         registrationFlow: realm.registrationFlow, loginTheme: realm.loginTheme ?? "",
-        profile, nicknameMapperIds: existingNicknames.map((mapper) => mapper.id),
+        profile, mapperIds: mappers.map((mapper) => mapper.id),
+        avatarOrigin: realm.attributes?.jaysonAvatarBlogOrigin, avatarClientId: realm.attributes?.jaysonAvatarClientId,
     }, null, 2), { mode: 0o600, flag: "wx" });
 }
 
@@ -98,21 +121,25 @@ if (!profile.attributes.some((attribute) => attribute.name === "nickname")) {
 }
 await api("/users/profile", "PUT", profile);
 
-if (existingNicknames.length === 0) {
-    await api(mapperPath, "POST", {
-        name: "jayson nickname", protocol: "openid-connect", protocolMapper: "oidc-usermodel-attribute-mapper",
-        config: {
-            "user.attribute": "nickname", "claim.name": "nickname", "jsonType.label": "String",
-            "id.token.claim": "true", "access.token.claim": "false", "userinfo.token.claim": "true",
-        },
-    });
-} else if (existingNicknames[0].config["id.token.claim"] !== "true") {
-    const mapper = existingNicknames[0];
-    mapper.config["id.token.claim"] = "true";
-    await api(`${mapperPath}/${mapper.id}`, "PUT", mapper);
+for (const { claim, attribute, userInfo } of wantedMappers) {
+    const mapper = mappers.find((item) => item.config?.["claim.name"] === claim);
+    if (!mapper) {
+        await api(mapperPath, "POST", {
+            name: `jayson ${claim}`, protocol: "openid-connect", protocolMapper: "oidc-usermodel-attribute-mapper",
+            config: {
+                "user.attribute": attribute, "claim.name": claim, "jsonType.label": "String",
+                "id.token.claim": "true", "access.token.claim": "false", "userinfo.token.claim": String(userInfo),
+            },
+        });
+    } else if (mapper.config["id.token.claim"] !== "true") {
+        mapper.config["id.token.claim"] = "true";
+        await api(`${mapperPath}/${mapper.id}`, "PUT", mapper);
+    }
 }
 
-await api("", "PUT", { registrationFlow, loginTheme: "jayson" });
+const attributes = avatarOrigin ? { ...realm.attributes, jaysonAvatarBlogOrigin: avatarOrigin, jaysonAvatarClientId: avatarClientId } : undefined;
+await api("", "PUT", { registrationFlow, loginTheme: "jayson", attributes });
 const result = await api("");
 if (result.loginTheme !== "jayson" || result.registrationFlow !== registrationFlow) throw new Error("Realm login theme or registration flow was not applied");
+if (avatarOrigin && result.attributes?.jaysonAvatarBlogOrigin !== avatarOrigin) throw new Error("Realm avatar origin was not applied");
 console.log(`Applied the Jayson login theme and registration flow to ${KEYCLOAK_REALM}`);

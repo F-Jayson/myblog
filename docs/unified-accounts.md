@@ -17,6 +17,8 @@
 
 注册填写账号、邮箱、昵称和密码。先输入图片中由英文字母和数字组成的六位图形验证码，再请求六位数字邮箱验证码。邮件验证码有效期为 10 分钟，校验成功后会将该邮箱标为已验证。图形验证码的字形来自 [Noto Sans SC](https://fonts.google.com/specimen/Noto+Sans+SC)，渲染时会加入扭曲和干扰线。
 
+运行 Realm 配置脚本时可用 `JAYSON_AVATAR_BLOG_ORIGIN` 启用注册头像，值为博客前台来源，例如 `https://blog.fjayson.com`。`JAYSON_AVATAR_CLIENT_ID` 默认使用 `jayson-blog`，应与博客的 `BLOG_OIDC_CLIENT_ID` 匹配。注册页会读取博客配置的预设头像，并在博客允许上传图片时提供自定义头像上传。首次创建博客资料时使用注册选择的头像。已有博客账号绑定后继续使用该账号的头像。
+
 ## 配置博客
 
 对博客数据库运行 `pnpm db:migrate`，然后在 API 使用的 `.env` 中设置以下值并重启 API。示例域名需替换成实际部署地址。客户端密钥由 Keycloak 客户端的 Credentials 页面提供。

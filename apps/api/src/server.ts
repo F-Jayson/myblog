@@ -96,6 +96,7 @@ import { ImageRejectedError, promoteStoredImage, sniffImageMime } from "./imageS
 import { emailCaptcha } from "./captcha.js";
 import { loginGate } from "./loginThrottle.js";
 import { blogOidcConfig, createCommentOidcRouter } from "./commentOidc.js";
+import { registrationAvatarUrl, signRegistrationAvatar } from "./registrationAvatar.js";
 import { registrationNeedsCaptcha, USER_PASSWORD_MIN_LENGTH } from "./registrationPolicy.js";
 import { KbError } from "./knowledge/errors.js";
 import {
@@ -288,11 +289,14 @@ const userStorageUpload = multer({
 
 app.disable("x-powered-by");
 const corsMiddleware = cors({ origin: config.clientOrigin.split(","), credentials: false });
+const registrationAvatarPath = "/api/auth/oidc/avatars";
+const registrationAvatarCors = blogOidcConfig && cors({ origin: blogOidcConfig.issuerUrl.origin, methods: ["GET", "POST"] });
 app.use((req, res, next) => {
 	// WebDAV clients depend on the DAV-specific OPTIONS response; the generic
 	// CORS preflight handler would otherwise answer OPTIONS /dav before the
 	// DAV router sees it.
 	if (req.path === DRIVE_DAV_MOUNT || req.path.startsWith(`${DRIVE_DAV_MOUNT}/`)) { next(); return; }
+	if (registrationAvatarCors && req.path === registrationAvatarPath) { registrationAvatarCors(req, res, next); return; }
 	corsMiddleware(req, res, next);
 });
 const jsonBodyParser = express.json({ limit: "32mb" });
@@ -1689,7 +1693,7 @@ app.patch("/api/user/profile", requireFeature("userCenterEnabled", "用户中心
 	} catch (error) { next(error); }
 });
 
-function handlePublicUpload(upload: multer.Multer, field: string) {
+function handlePublicUpload(upload: multer.Multer, field: string, details?: (url: string) => object) {
 	return (req: Request, res: Response, next: NextFunction) => {
 		upload.single(field)(req, res, async (error) => {
 			if (error) { next(error); return; }
@@ -1704,13 +1708,48 @@ function handlePublicUpload(upload: multer.Multer, field: string) {
 					localPath: req.file.path,
 					mimeType: req.file.mimetype,
 				});
-				res.status(201).json(uploadResponse(req.file, stored.url));
+				res.status(201).json({ ...uploadResponse(req.file, stored.url), ...details?.(stored.url) });
 			} catch (err) {
 				if (req.file?.path) await unlink(req.file.path).catch(() => undefined);
 				next(err);
 			}
 		});
 	};
+}
+
+if (blogOidcConfig) {
+	const { issuerUrl, blogUrl, secret } = blogOidcConfig;
+	app.use(registrationAvatarPath, async (req, res, next) => {
+		if (req.get("origin") !== issuerUrl.origin) { res.status(403).json({ error: "来源校验失败" }); return; }
+		res.set("Cache-Control", "no-store");
+		const [features, comments] = await Promise.all([getFeatureSettings(), getCommentSettings()]);
+		if (!features.loginEnabled || !features.registrationEnabled || !comments.commentRegistrationEnabled) {
+			res.status(403).json({ error: "注册暂未开放" });
+			return;
+		}
+		res.locals.registrationAvatars = comments.avatarPresets;
+		res.locals.registrationAvatarUploadEnabled = features.userCenterEnabled && features.imageHostingEnabled;
+		next();
+	});
+	app.get(registrationAvatarPath, (_req, res) => {
+		const presets = (res.locals.registrationAvatars as string[]).flatMap((preset) => {
+			const url = registrationAvatarUrl(preset, blogUrl);
+			return url ? [signRegistrationAvatar(url, "preset", secret)] : [];
+		});
+		res.json({ presets, uploadEnabled: res.locals.registrationAvatarUploadEnabled });
+	});
+	const uploadRegistrationAvatar = handlePublicUpload(avatarUpload, "file", (stored) => {
+		const url = registrationAvatarUrl(stored, blogUrl);
+		if (!url) throw new Error("Invalid public avatar URL");
+		return signRegistrationAvatar(url, "upload", secret);
+	});
+	app.post(registrationAvatarPath, (req, res, next) => {
+		if (!res.locals.registrationAvatarUploadEnabled) { res.status(403).json({ error: "头像上传功能当前已关闭" }); return; }
+		const attempt = beginScopedAttempt(req, res, "oidc-avatar", "registration");
+		if (!attempt) return;
+		loginGate.fail("oidc-avatar", attempt.ip, attempt.account);
+		uploadRegistrationAvatar(req, res, next);
+	});
 }
 
 app.post("/api/uploads/avatar", requireFeature("userCenterEnabled", "用户中心功能当前已关闭"), requireFeature("imageHostingEnabled", "图片上传功能当前已关闭"), loadCommentUser, (req: RequestWithCommentUser, res, next) => {

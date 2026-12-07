@@ -54,6 +54,18 @@ public final class VerifyRegistrationEmail implements FormAction, FormActionFact
         context.getAuthenticationSession().setAuthNote(CAPTCHA_NOTE, challenge);
         form.setAttribute("registrationCaptchaId", challenge);
         form.setAttribute("registrationCaptchaImage", RegistrationCaptcha.image(code));
+        String avatarOrigin = context.getRealm().getAttribute(RegistrationAvatar.ORIGIN);
+        if (avatarOrigin != null && !avatarOrigin.isEmpty()) {
+            form.setAttribute("registrationAvatarEndpoint", avatarOrigin + "/api/auth/oidc/avatars");
+            if ("POST".equals(context.getHttpRequest().getHttpMethod())) {
+                String selection = value(context.getHttpRequest().getDecodedFormParameters(), "avatarSelection");
+                RegistrationAvatar avatar = RegistrationAvatar.verify(context.getRealm(), selection);
+                if (avatar != null) {
+                    form.setAttribute("registrationAvatarSelection", selection);
+                    form.setAttribute("registrationAvatarPreview", avatar.url());
+                }
+            }
+        }
     }
 
     @Override
@@ -75,6 +87,17 @@ public final class VerifyRegistrationEmail implements FormAction, FormActionFact
             context.error(Errors.INVALID_REGISTRATION);
             context.validationError(fields, List.of(new FormMessage("nickname", "jaysonNicknameInvalid")));
             return;
+        }
+
+        String selection = value(fields, "avatarSelection");
+        if (!selection.isEmpty()) {
+            RegistrationAvatar avatar = RegistrationAvatar.verify(context.getRealm(), selection);
+            if (avatar == null) {
+                context.error(Errors.INVALID_REGISTRATION);
+                context.validationError(fields, List.of(new FormMessage("avatarSelection", "jaysonAvatarInvalid")));
+                return;
+            }
+            context.getSession().setAttribute(RegistrationAvatar.VALIDATED, avatar);
         }
 
         String id = context.getAuthenticationSession().getAuthNote(EMAIL_NOTE);
@@ -172,6 +195,10 @@ public final class VerifyRegistrationEmail implements FormAction, FormActionFact
         context.getSession().singleUseObjects().remove(EMAIL_NOTE + auth.getAuthNote(EMAIL_NOTE));
         auth.removeAuthNote(EMAIL_NOTE);
         context.getUser().setEmailVerified(true);
+        if (context.getSession().getAttribute(RegistrationAvatar.VALIDATED) instanceof RegistrationAvatar avatar) {
+            context.getUser().setSingleAttribute(RegistrationAvatar.PICTURE_ATTRIBUTE, avatar.url());
+            context.getUser().setSingleAttribute(RegistrationAvatar.SOURCE_ATTRIBUTE, avatar.source());
+        }
     }
 
     @Override public String getId() { return ID; }

@@ -23,6 +23,29 @@
             <@input field="email" label="email" type="email" autocomplete="email" maxlength=190/>
             <@input field="nickname" label="jaysonNickname" type="text" autocomplete="nickname" maxlength=40/>
 
+            <#if registrationAvatarEndpoint??>
+                <fieldset id="registration-avatars" class="registration-avatars" hidden data-endpoint="${registrationAvatarEndpoint}"
+                          data-preset-label="${msg('jaysonAvatarPreset')}" data-invalid-file="${msg('jaysonAvatarFileInvalid')}"
+                          data-upload-failed="${msg('jaysonAvatarUploadFailed')}" data-uploading="${msg('jaysonAvatarUploading')}">
+                    <legend>${msg("jaysonAvatar")}</legend>
+                    <div class="registration-avatar-controls">
+                        <div class="registration-avatar-preview">
+                            <img id="registration-avatar-preview" alt="${msg('jaysonAvatarPreview')}" <#if registrationAvatarPreview??>src="${registrationAvatarPreview}"<#else>hidden</#if>>
+                        </div>
+                        <div class="registration-avatar-actions">
+                            <button id="registration-avatar-reset" class="registration-secondary" type="button">${msg("jaysonAvatarRandom")}</button>
+                            <button type="button" class="registration-secondary" id="registration-avatar-upload" hidden>${msg("jaysonAvatarUpload")}</button>
+                            <input id="registration-avatar-file" class="registration-avatar-file" type="file" hidden
+                                   accept="image/png,image/jpeg,image/gif,image/webp,image/avif">
+                        </div>
+                    </div>
+                    <div id="registration-avatar-presets" class="registration-avatar-presets" aria-label="${msg('jaysonAvatarPresets')}"></div>
+                    <input id="registration-avatar-selection" type="hidden" name="avatarSelection" value="${registrationAvatarSelection!''}">
+                    <p id="registration-avatar-status" role="status" class="registration-notice"></p>
+                    <@fieldError field="avatarSelection"/>
+                </fieldset>
+            </#if>
+
             <#if registrationCaptchaId??>
                 <div class="registration-field" id="registration-challenge">
                     <label for="registrationCaptcha">${msg("jaysonCaptcha")}</label>
@@ -57,12 +80,13 @@
 
             <@input field="password" label="password" type="password" autocomplete="new-password" maxlength=200/>
             <@input field="password-confirm" label="passwordConfirm" type="password" autocomplete="new-password" maxlength=200/>
-            <#if message?has_content && !messagesPerField.existsError('username','email','nickname','emailCode','password','password-confirm','registrationNotice')>
+            <#if message?has_content && !messagesPerField.existsError('username','email','nickname','emailCode','password','password-confirm','registrationNotice','avatarSelection')>
                 <p class="field-error" role="alert">${kcSanitize(message.summary)?no_esc}</p>
             </#if>
             <button class="btn btn-primary btn-block" type="submit" <#if !registrationCaptchaId??>disabled</#if>>${msg("doRegister")}</button>
             <a class="registration-back" href="${url.loginUrl}">${msg("backToLogin")}</a>
         </form>
         <script type="module" src="${url.resourcesPath}/js/registration.js"></script>
+        <#if registrationAvatarEndpoint??><script type="module" src="${url.resourcesPath}/js/registration-avatar.js"></script></#if>
     </#if>
 </@layout.registrationLayout>

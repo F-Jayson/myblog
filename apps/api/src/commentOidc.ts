@@ -9,6 +9,7 @@ import { config } from "./config.js";
 import { pool } from "./db.js";
 import { recordUserDailyLogin } from "./knowledge/index.js";
 import { loginGate } from "./loginThrottle.js";
+import { registrationAvatarUrl, type RegistrationAvatarSource } from "./registrationAvatar.js";
 import {
 	createCommentSession, getCommentSettings, notifyNewCommentUser, OIDC_ONLY_COMMENT_PASSWORD,
 	randomPresetAvatar, verifyCommentUserCredentials,
@@ -52,7 +53,13 @@ export function oidcReturnPath(value: unknown, origin: URL) {
 	return target.length <= 2048 ? target : "/";
 }
 
-type VerifiedIdentity = { issuer: string; subject: string; nickname: string; email: string | null };
+type VerifiedIdentity = {
+	issuer: string;
+	subject: string;
+	nickname: string;
+	email: string | null;
+	avatar?: { url: string; source: RegistrationAvatarSource };
+};
 type OidcFlow = RowDataPacket & {
 	state: string;
 	nonce: string;
@@ -135,8 +142,8 @@ async function finishLogin(input: {
 				if (previous) throw new OidcLoginError(409, "该邮箱已有博客账号，请验证原账号后绑定");
 			}
 			const [result] = await connection.execute<ResultSetHeader>(
-				"INSERT INTO comment_users (account, nickname, email, password_hash, avatar_url, registration_ip) VALUES (?, ?, ?, ?, ?, ?)",
-				[`sso_${randomBytes(12).toString("hex")}`, identity.nickname, identity.email, OIDC_ONLY_COMMENT_PASSWORD, randomPresetAvatar(), input.ip],
+				"INSERT INTO comment_users (account, nickname, email, password_hash, avatar_url, avatar_source, registration_ip) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				[`sso_${randomBytes(12).toString("hex")}`, identity.nickname, identity.email, OIDC_ONLY_COMMENT_PASSWORD, identity.avatar?.url ?? randomPresetAvatar(), identity.avatar?.source ?? "preset", input.ip],
 			);
 			userId = result.insertId;
 			created = true;
@@ -247,6 +254,10 @@ export function createCommentOidcRouter(settings: NonNullable<typeof blogOidcCon
 		const displayName = [claims.nickname, claims.name, claims.preferred_username].find((value): value is string => typeof value === "string" && value.trim().length > 0);
 		const nickname = Array.from(displayName?.replace(/\p{Cc}/gu, "").trim() || "统一账号用户").slice(0, 120).join("");
 		const identity: VerifiedIdentity = { issuer: claims.iss, subject: claims.sub, nickname, email: normalizedEmail?.success ? normalizedEmail.data : null };
+		const source = claims.jayson_avatar_source;
+		const picture = typeof claims.picture === "string" && /^https?:\/\//u.test(claims.picture)
+			? registrationAvatarUrl(claims.picture, settings.blogUrl) : null;
+		if (picture && (source === "preset" || source === "upload")) identity.avatar = { url: picture, source };
 		await pool.execute("UPDATE comment_oidc_flows SET verified_identity = ? WHERE browser_hash = ?", [JSON.stringify(identity), browserHash]);
 		res.redirect(303, COMPLETE_PAGE);
 	});
