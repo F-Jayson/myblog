@@ -68,7 +68,7 @@ for (const { claim, attribute } of wantedMappers) {
 
 if (KEYCLOAK_REALM_BACKUP) {
     writeFileSync(KEYCLOAK_REALM_BACKUP, JSON.stringify({
-        registrationFlow: realm.registrationFlow, loginTheme: realm.loginTheme ?? "",
+        registrationFlow: realm.registrationFlow, loginTheme: realm.loginTheme ?? "", accountTheme: realm.accountTheme ?? "",
         profile, mapperIds: mappers.map((mapper) => mapper.id),
         avatarOrigin: realm.attributes?.jaysonAvatarBlogOrigin, avatarClientId: realm.attributes?.jaysonAvatarClientId,
     }, null, 2), { mode: 0o600, flag: "wx" });
@@ -138,8 +138,9 @@ for (const { claim, attribute, userInfo } of wantedMappers) {
 }
 
 const attributes = avatarOrigin ? { ...realm.attributes, jaysonAvatarBlogOrigin: avatarOrigin, jaysonAvatarClientId: avatarClientId } : undefined;
-await api("", "PUT", { registrationFlow, loginTheme: "jayson", attributes });
+await api("", "PUT", { registrationFlow, loginTheme: "jayson", accountTheme: "jayson", attributes });
 const result = await api("");
 if (result.loginTheme !== "jayson" || result.registrationFlow !== registrationFlow) throw new Error("Realm login theme or registration flow was not applied");
+if (result.accountTheme !== "jayson") throw new Error("Realm account theme was not applied");
 if (avatarOrigin && result.attributes?.jaysonAvatarBlogOrigin !== avatarOrigin) throw new Error("Realm avatar origin was not applied");
-console.log(`Applied the Jayson login theme and registration flow to ${KEYCLOAK_REALM}`);
+console.log(`Applied the Jayson login and account themes and registration flow to ${KEYCLOAK_REALM}`);
