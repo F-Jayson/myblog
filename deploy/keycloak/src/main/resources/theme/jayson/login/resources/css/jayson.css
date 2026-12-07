@@ -1,0 +1,173 @@
+:root {
+    color-scheme: light;
+    --auth-page: #e9f1ed;
+    --auth-card: #fff;
+    --auth-text: #19251f;
+    --auth-muted: #53675e;
+    --auth-border: #cbdad2;
+    --auth-field: #f1f8f4;
+    --auth-primary: #13734f;
+    --auth-button-text: #fff;
+    --auth-secondary: #e0f4ea;
+    --auth-secondary-hover: #c0e9d6;
+    --auth-error: #a02d3f;
+    --auth-focus: #189970;
+    --auth-logo: url(../images/site-light.png);
+    --auth-shadow: 0 12px 36px rgb(30 68 53 / 0.12);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        color-scheme: dark;
+        --auth-page: #080f0c;
+        --auth-card: #161f1b;
+        --auth-text: #edf7f1;
+        --auth-muted: #b2c6ba;
+        --auth-border: #3a5347;
+        --auth-field: #202e27;
+        --auth-primary: #75dab0;
+        --auth-button-text: #10271c;
+        --auth-secondary: #243b31;
+        --auth-secondary-hover: #2d493d;
+        --auth-error: #ffadb4;
+        --auth-focus: #86e4bd;
+        --auth-logo: url(../images/site-dark.png);
+        --auth-shadow: 0 14px 40px rgb(0 0 0 / 0.35);
+    }
+}
+
+html.login-pf, html.login-pf body {
+    background: var(--auth-page);
+    color: var(--auth-text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+}
+
+.login-pf-page {
+    min-height: 100vh;
+    padding: clamp(1rem, 5vh, 3rem) clamp(1rem, 4vw, 2rem) 2rem;
+}
+
+#kc-header { margin: 0 auto 1.25rem; color: var(--auth-text); }
+#kc-header-wrapper {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: .65rem;
+    padding: 0;
+    color: var(--auth-text);
+    font-size: 1.1rem;
+    font-weight: 720;
+    letter-spacing: 0;
+}
+#kc-header-wrapper::before {
+    content: "";
+    display: block;
+    width: 2rem;
+    height: 2rem;
+    background: var(--auth-logo) center / contain no-repeat;
+}
+
+.login-pf-page .card-pf {
+    width: 100%;
+    max-width: 30rem;
+    margin: 0 auto;
+    padding: clamp(1.1rem, 4vw, 1.8rem);
+    background: var(--auth-card);
+    border: 1px solid var(--auth-border);
+    border-radius: 1rem;
+    box-shadow: var(--auth-shadow);
+    color: var(--auth-text);
+}
+.login-pf-page-header { margin-bottom: 1.25rem; }
+#kc-page-title { margin: .15rem 0 0; color: var(--auth-text); font-size: 1.45rem; font-weight: 750; }
+.login-pf-page .form-group { margin-bottom: .85rem; }
+.login-pf-page label { color: var(--auth-muted); font-size: .86rem; font-weight: 700; }
+.login-pf-page a { color: var(--auth-primary); }
+.login-pf-page a:hover, .login-pf-page a:focus-visible { color: var(--auth-primary); text-decoration: underline; }
+.login-pf-page .form-control {
+    min-height: 2.65rem;
+    border: 1px solid var(--auth-border);
+    border-radius: .55rem;
+    background: var(--auth-field);
+    color: var(--auth-text);
+    box-shadow: none;
+    font-size: .95rem;
+}
+#kc-form-login #username, #kc-form-login #password {
+    min-height: 2.65rem;
+    padding: .48rem .65rem;
+    border: 1px solid var(--auth-border);
+    background: var(--auth-field);
+    color: var(--auth-text);
+    font-size: .95rem;
+}
+#kc-form-login #username { border-radius: .55rem; }
+#kc-form-login #password { border-radius: .55rem 0 0 .55rem; }
+#kc-form-login .pf-v5-c-input-group { background: transparent; }
+#kc-form-login button[data-password-toggle] {
+    min-height: 2.65rem;
+    border: 1px solid var(--auth-border);
+    border-radius: 0 .55rem .55rem 0;
+    background: var(--auth-secondary);
+    color: var(--auth-text);
+}
+#kc-form-login .pf-v5-c-form-control::before, #kc-form-login .pf-v5-c-form-control::after,
+#kc-form-login button[data-password-toggle]::before, #kc-form-login button[data-password-toggle]::after { border: 0; }
+.login-pf-page .form-control:focus, .login-pf-page .form-control:focus-visible,
+#kc-form-login input:focus-visible,
+.login-pf-page button:focus-visible, .login-pf-page a:focus-visible {
+    outline: 2px solid var(--auth-focus);
+    outline-offset: 2px;
+}
+.login-pf-page .input-group .form-control { border-radius: .55rem 0 0 .55rem; }
+.login-pf-page .input-group .btn {
+    min-height: 2.65rem;
+    background: var(--auth-secondary);
+    border-color: var(--auth-border);
+    color: var(--auth-text);
+    box-shadow: none;
+}
+.login-pf-page .btn-primary, .login-pf-page .btn-primary:hover, .login-pf-page .btn-primary:focus,
+#kc-form-login #kc-login {
+    min-height: 2.65rem;
+    padding: .5rem .8rem;
+    background: var(--auth-primary);
+    border: 0;
+    border-radius: .55rem;
+    box-shadow: none;
+    color: var(--auth-button-text);
+    font-size: .92rem;
+    font-weight: 725;
+    text-shadow: none;
+}
+.login-pf-page .btn-primary:hover, #kc-form-login #kc-login:hover { filter: brightness(1.12); }
+#kc-form-login #kc-login::after { border: 0; }
+.login-pf-page #kc-info { margin: .85rem 0 0; }
+.login-pf-page #kc-info-wrapper { margin: 0; padding: .75rem 0 0; background: transparent; color: var(--auth-muted); }
+#kc-registration-container { margin: 0; }
+.login-pf-page .card-pf .login-pf-signup { margin: 0; padding: 0; }
+html.login-pf .alert { color: var(--auth-text); background: var(--auth-field); border-color: var(--auth-border); }
+html.login-pf .pf-c-form__helper-text.pf-m-error, .login-pf-page .field-error { color: var(--auth-error); }
+
+.jayson-register { display: grid; gap: .8rem; }
+.registration-field { display: grid; gap: .26rem; min-width: 0; }
+.registration-field label { margin: 0; }
+.registration-field small { color: var(--auth-muted); font-size: .76rem; }
+.registration-inline { display: flex; gap: .45rem; align-items: center; }
+.registration-inline input { min-width: 0; flex: 1; }
+.captcha-refresh, .registration-secondary {
+    min-height: 2.65rem;
+    padding: .3rem .55rem;
+    border: 1px solid var(--auth-border);
+    border-radius: .55rem;
+    background: var(--auth-secondary);
+    color: var(--auth-text);
+    font-size: .82rem;
+    white-space: nowrap;
+}
+.captcha-refresh:hover, .registration-secondary:hover { background: var(--auth-secondary-hover); }
+.captcha-refresh img { display: block; width: 128px; max-width: 33vw; height: auto; border-radius: .3rem; }
+#registration-notice { margin: 0; color: var(--auth-error); font-size: .83rem; }
+#registration-notice:empty { display: none; }
+#registration-notice[data-sent="true"] { color: var(--auth-primary); }
+.registration-back { justify-self: center; font-size: .84rem; }

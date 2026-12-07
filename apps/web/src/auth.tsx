@@ -195,7 +195,7 @@ function AuthDialog({ open, mode, onModeChange, onClose }: { open: boolean; mode
 				</header>
 				{registrationOpen && features.loginEnabled ? <>
 					<p className="auth-lead">在账号中心注册一次，即可登录博客和其他已接入的项目。</p>
-					<a className="auth-submit auth-oidc-entry" href={oidcStart}><UserRound size={17} />前往账号中心</a>
+					<a className="auth-submit auth-oidc-entry" href={`${oidcStart}&intent=register`}><UserRound size={17} />前往账号中心</a>
 				</> : <p className="auth-lead">管理员暂未开放用户注册。</p>}
 				<footer className="auth-dialog-footer"><button type="button" onClick={() => onModeChange("login")}>返回登录</button></footer>
 			</section>

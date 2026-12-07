@@ -187,7 +187,8 @@ export function createCommentOidcRouter(settings: NonNullable<typeof blogOidcCon
 
 	router.get("/start", async (req, res) => {
 		const returnTo = oidcReturnPath(req.query.returnTo, settings.blogUrl);
-		if (!(await getFeatures()).loginEnabled) return res.redirect(303, `${COMPLETE_PAGE}?error=disabled`);
+		const features = await getFeatures();
+		if (!features.loginEnabled) return res.redirect(303, `${COMPLETE_PAGE}?error=disabled`);
 		const ip = resolveClientIp(req);
 		if (!throttle(res, "oidc-start", ip, "login")) return;
 		loginGate.fail("oidc-start", ip, "login");
@@ -199,9 +200,11 @@ export function createCommentOidcRouter(settings: NonNullable<typeof blogOidcCon
 		const challenge = await oidc.calculatePKCECodeChallenge(verifier);
 		let authorization: URL;
 		try {
+			const registration = req.query.intent === "register" && features.registrationEnabled && (await getCommentSettings()).commentRegistrationEnabled;
 			authorization = oidc.buildAuthorizationUrl(await client(), {
 				redirect_uri: callback.href, scope: "openid profile email", state, nonce,
 				code_challenge: challenge, code_challenge_method: "S256",
+				...(registration ? { prompt: "create" } : {}),
 			});
 		} catch {
 			console.warn("[blog-oidc] Identity provider authorization endpoint unavailable");
@@ -241,7 +244,7 @@ export function createCommentOidcRouter(settings: NonNullable<typeof blogOidcCon
 		if (!claims || !/^[\x21-\x7e]{1,255}$/u.test(claims.sub)) return res.redirect(303, `${COMPLETE_PAGE}?error=verification`);
 		const normalizedEmail = typeof claims.email === "string" && claims.email_verified === true
 			? z.string().email().max(190).safeParse(claims.email.trim().toLowerCase()) : null;
-		const displayName = [claims.name, claims.preferred_username].find((value): value is string => typeof value === "string" && value.trim().length > 0);
+		const displayName = [claims.nickname, claims.name, claims.preferred_username].find((value): value is string => typeof value === "string" && value.trim().length > 0);
 		const nickname = Array.from(displayName?.replace(/\p{Cc}/gu, "").trim() || "统一账号用户").slice(0, 120).join("");
 		const identity: VerifiedIdentity = { issuer: claims.iss, subject: claims.sub, nickname, email: normalizedEmail?.success ? normalizedEmail.data : null };
 		await pool.execute("UPDATE comment_oidc_flows SET verified_identity = ? WHERE browser_hash = ?", [JSON.stringify(identity), browserHash]);

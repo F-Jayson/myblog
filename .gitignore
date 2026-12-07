@@ -13,6 +13,7 @@ screenshots/
 .blog-run/
 .compiler-work/
 apps/api/plantuml-local/*.class
+deploy/keycloak/target/
 data/ip2region/*.xdb
 
 # 环境变量：.env 与所有模式变体都不入库，示例文件除外

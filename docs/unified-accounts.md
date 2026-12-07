@@ -9,6 +9,14 @@
 3. 给客户端分配 `profile` 和 `email` 客户端范围，确保昵称、邮箱及邮箱验证状态可以出现在 ID Token 中。需要开放注册和密码找回时，在 Realm 登录设置中打开对应功能并配置 SMTP。博客如果启用了邮箱注册验证，只有 Keycloak 标记为已验证的邮箱才能创建博客资料。参考 [Keycloak 管理指南](https://www.keycloak.org/docs/latest/server_admin/)。
 4. 为其他项目在同一个 Realm 创建各自的客户端和回调地址。没有本地账号时，项目可以在首次登录时建立用户记录。已有本地账号时，先核验原凭据再绑定。浏览器会在账号中心复用已有会话。
 
+## 博客主题和注册验证
+
+用 JDK 21 和 Maven 运行 `mvn -f deploy/keycloak/pom.xml package`，将生成的 `deploy/keycloak/target/jayson-keycloak.jar` 放入 Keycloak 的 `providers/`。使用优化镜像时，在重启前运行 `kc.sh build`；普通启动时，Keycloak 会在下一次启动加载扩展。扩展的 Keycloak 版本由 `pom.xml` 指定。
+
+在账号中心所在的服务器上，提供 `KEYCLOAK_ADMIN_URL`、`KEYCLOAK_REALM`、`KEYCLOAK_ADMIN_USER` 和 `KEYCLOAK_ADMIN_PASSWORD`，运行 `node deploy/keycloak/apply-realm.mjs`。可以用 `KEYCLOAK_REALM_BACKUP` 指定文件路径，保存原来的主题、注册流程绑定和用户资料设置。脚本为当前 Realm 启用博客风格的登录主题和注册邮件验证，并在 `profile` 范围加入 `nickname`。Keycloak 的 SMTP 设置用于发送注册验证码。
+
+注册填写账号、邮箱、昵称和密码。先输入图片中由英文字母和数字组成的六位图形验证码，再请求六位数字邮箱验证码。邮件验证码有效期为 10 分钟，校验成功后会将该邮箱标为已验证。图形验证码的字形来自 [Noto Sans SC](https://fonts.google.com/specimen/Noto+Sans+SC)，渲染时会加入扭曲和干扰线。
+
 ## 配置博客
 
 对博客数据库运行 `pnpm db:migrate`，然后在 API 使用的 `.env` 中设置以下值并重启 API。示例域名需替换成实际部署地址。客户端密钥由 Keycloak 客户端的 Credentials 页面提供。
