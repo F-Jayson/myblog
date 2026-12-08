@@ -1,8 +1,8 @@
 (() => {
     "use strict";
 
-    if (window.__jaysonWallpaperThemeInit) return;
-    window.__jaysonWallpaperThemeInit = true;
+    if (window.__jaysonAccountThemeInit) return;
+    window.__jaysonAccountThemeInit = true;
 
     const LOCAL_WALLPAPERS = [
         "wallpapers/d1.avif",
@@ -14,10 +14,9 @@
     ];
     const LIVE_WALLPAPER_API = "https://blog.fjayson.com/api/wallpaper";
     const BLOG_HOME_URL = "https://blog.fjayson.com/";
-    const ROTATE_INTERVAL_MS = 25000;
-    const PRELOAD_TIMEOUT_MS = 10000;
+    const ROTATE_INTERVAL_MS = 22000;
+    const PRELOAD_TIMEOUT_MS = 9000;
     const STORAGE_COLOR_KEY = "jayson-auth-color-mode";
-    const STORAGE_PAUSED_KEY = "jayson-auth-wp-paused";
     const SESSION_WP_URL_KEY = "jayson-auth-wp-url";
     const SESSION_WP_INDEX_KEY = "jayson-auth-wp-index";
 
@@ -65,27 +64,15 @@
     const applyColorTheme = (mode) => {
         const root = document.documentElement;
         const isDark = mode === "dark";
+        root.classList.toggle("dark", isDark);
         root.classList.toggle("jayson-theme-dark", isDark);
         root.classList.toggle("jayson-theme-light", !isDark);
+        root.classList.toggle("pf-v5-theme-dark", isDark);
         root.setAttribute("data-jayson-theme", isDark ? "dark" : "light");
-
-        // Synchronize PatternFly v5 dark class used by Keycloak Account Console
-        if (document.body && document.body.getAttribute("data-page-id") === "account") {
-            root.classList.toggle("pf-v5-theme-dark", isDark);
-        } else if (!document.body && window.location.pathname.includes("/account")) {
-            root.classList.toggle("pf-v5-theme-dark", isDark);
-        }
     };
 
-    // Apply immediately to prevent theme flash
+    // Synchronously apply theme to prevent FOUC
     applyColorTheme(getEffectiveTheme());
-
-    darkMedia.addEventListener("change", () => {
-        if (!readStorage(localStorage, STORAGE_COLOR_KEY)) {
-            applyColorTheme(getEffectiveTheme());
-            syncDockState();
-        }
-    });
 
     const cssUrl = (url) => `url("${String(url).replace(/["\\]/g, "\\$&")}")`;
 
@@ -115,6 +102,10 @@
             };
 
             img.onload = () => {
+                if (img.naturalWidth === 0) {
+                    fail();
+                    return;
+                }
                 if (typeof img.decode === "function") {
                     img.decode().then(done, done);
                 } else {
@@ -125,26 +116,12 @@
             img.src = url;
         });
 
-    let stageEl = null;
-    let layers = [];
-    let activeLayerIndex = 0;
-    let currentUrl = "";
-    let localIndex = 0;
-    let isLoading = false;
-    let consecutiveLiveFailures = 0;
-    let rotateTimer = null;
-    let paused = readStorage(localStorage, STORAGE_PAUSED_KEY) === "true";
-
-    let nextBtn = null;
-    let pauseBtn = null;
-    let themeBtn = null;
-
     const svgIcon = (paths) => {
         const ns = "http://www.w3.org/2000/svg";
         const svg = document.createElementNS(ns, "svg");
         svg.setAttribute("viewBox", "0 0 24 24");
-        svg.setAttribute("width", "16");
-        svg.setAttribute("height", "16");
+        svg.setAttribute("width", "17");
+        svg.setAttribute("height", "17");
         svg.setAttribute("fill", "none");
         svg.setAttribute("stroke", "currentColor");
         svg.setAttribute("stroke-width", "2");
@@ -167,15 +144,6 @@
                 ["path", { d: "M21 12a9 9 0 1 1-2.64-6.36" }],
                 ["polyline", { points: "21 3 21 9 15 9" }],
             ]),
-        pause: () =>
-            svgIcon([
-                ["rect", { x: "6", y: "4", width: "4", height: "16", rx: "1" }],
-                ["rect", { x: "14", y: "4", width: "4", height: "16", rx: "1" }],
-            ]),
-        play: () =>
-            svgIcon([
-                ["polygon", { points: "6 4 20 12 6 20 6 4" }],
-            ]),
         sun: () =>
             svgIcon([
                 ["circle", { cx: "12", cy: "12", r: "4" }],
@@ -189,9 +157,7 @@
                 ["path", { d: "m19.07 4.93-1.41 1.41" }],
             ]),
         moon: () =>
-            svgIcon([
-                ["path", { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" }],
-            ]),
+            svgIcon([["path", { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" }]]),
         blog: () =>
             svgIcon([
                 ["path", { d: "M3 10.5 12 3l9 7.5" }],
@@ -199,27 +165,30 @@
             ]),
     };
 
-    const setButtonIcon = (btn, iconFn, label) => {
+    const setBtnIcon = (btn, iconFn, label) => {
         if (!btn) return;
         btn.replaceChildren(iconFn());
         btn.title = label;
         btn.setAttribute("aria-label", label);
     };
 
-    const syncDockState = () => {
-        if (pauseBtn) {
-            const label = paused
-                ? t("继续壁纸轮换", "Resume wallpaper rotation")
-                : t("暂停壁纸轮换", "Pause wallpaper rotation");
-            setButtonIcon(pauseBtn, paused ? ICONS.play : ICONS.pause, label);
-            pauseBtn.setAttribute("aria-pressed", String(paused));
-        }
+    let slidesEl = null;
+    let currentUrl = "";
+    let localIndex = 0;
+    let isLoading = false;
+    let consecutiveLiveFailures = 0;
+    let rotateTimer = null;
+    let nextBtn = null;
+    let themeBtn = null;
+
+    const syncControls = () => {
         if (themeBtn) {
             const isDark = getEffectiveTheme() === "dark";
             const label = isDark
-                ? t("切换为浅色模式", "Switch to light mode")
-                : t("切换为深色模式", "Switch to dark mode");
-            setButtonIcon(themeBtn, isDark ? ICONS.sun : ICONS.moon, label);
+                ? t("切换为浅色主题", "Switch to light theme")
+                : t("切换为深色主题", "Switch to dark theme");
+            setBtnIcon(themeBtn, isDark ? ICONS.sun : ICONS.moon, label);
+            themeBtn.setAttribute("aria-pressed", String(isDark));
         }
         if (nextBtn) {
             nextBtn.classList.toggle("is-spinning", isLoading);
@@ -227,27 +196,43 @@
         }
     };
 
-    const showUrl = (url, immediate) => {
-        if (!url || !layers.length) return;
+    darkMedia.addEventListener("change", () => {
+        if (!readStorage(localStorage, STORAGE_COLOR_KEY)) {
+            applyColorTheme(getEffectiveTheme());
+            syncControls();
+        }
+    });
+
+    const showWallpaper = (url, immediate) => {
+        if (!url || !slidesEl) return;
         if (url === currentUrl) return;
         currentUrl = url;
         writeStorage(sessionStorage, SESSION_WP_URL_KEY, url);
 
-        if (immediate) {
-            layers[activeLayerIndex].style.backgroundImage = cssUrl(url);
-            layers[activeLayerIndex].classList.add("is-active");
-            layers[1 - activeLayerIndex].classList.remove("is-active");
+        const existing = slidesEl.querySelector(".hero-image-current");
+        if (immediate || !existing || reduceMotionMedia.matches) {
+            if (existing) {
+                existing.style.backgroundImage = cssUrl(url);
+            } else {
+                const slide = document.createElement("div");
+                slide.className = "hero-image hero-image-current";
+                slide.style.backgroundImage = cssUrl(url);
+                slidesEl.replaceChildren(slide);
+            }
             return;
         }
 
-        const nextLayerIdx = 1 - activeLayerIndex;
-        const incoming = layers[nextLayerIdx];
-        const outgoing = layers[activeLayerIndex];
-        incoming.style.backgroundImage = cssUrl(url);
-        void incoming.offsetWidth;
-        incoming.classList.add("is-active");
-        outgoing.classList.remove("is-active");
-        activeLayerIndex = nextLayerIdx;
+        const nextSlide = document.createElement("div");
+        nextSlide.className = "hero-image hero-image-current is-crossfading";
+        nextSlide.style.backgroundImage = cssUrl(url);
+        existing.classList.remove("hero-image-current", "is-crossfading");
+        existing.classList.add("hero-image-outgoing");
+        slidesEl.appendChild(nextSlide);
+
+        window.setTimeout(() => {
+            if (existing.parentNode) existing.remove();
+            nextSlide.classList.remove("is-crossfading");
+        }, 1160);
     };
 
     const pickNextLocalUrl = () => {
@@ -257,42 +242,37 @@
         return localUrls[localIndex];
     };
 
-    const buildLiveWallpaperUrl = () =>
-        `${LIVE_WALLPAPER_API}?t=${Date.now()}&r=${Math.random().toString(36).slice(2, 8)}`;
-
     const advanceWallpaper = async (preferLive = true) => {
-        if (isLoading || !layers.length) return;
+        if (isLoading || !slidesEl) return;
         isLoading = true;
-        syncDockState();
+        syncControls();
 
         try {
             const shouldTryLive =
                 preferLive && (consecutiveLiveFailures < 2 || localIndex % 3 === 0);
-
             if (shouldTryLive) {
                 try {
-                    const liveUrl = buildLiveWallpaperUrl();
+                    const liveUrl = `${LIVE_WALLPAPER_API}?t=${Date.now()}&r=${Math.random().toString(36).slice(2, 8)}`;
                     await preloadImage(liveUrl);
                     consecutiveLiveFailures = 0;
-                    showUrl(liveUrl, false);
+                    showWallpaper(liveUrl, false);
                     return;
                 } catch {
                     consecutiveLiveFailures += 1;
                 }
             }
-
             const fallbackUrl = pickNextLocalUrl();
             if (fallbackUrl) {
                 try {
                     await preloadImage(fallbackUrl);
                 } catch {
-                    /* apply even if decode failed */
+                    /* ignore decode error */
                 }
-                showUrl(fallbackUrl, false);
+                showWallpaper(fallbackUrl, false);
             }
         } finally {
             isLoading = false;
-            syncDockState();
+            syncControls();
         }
     };
 
@@ -305,33 +285,87 @@
 
     const startRotation = () => {
         stopRotation();
-        if (paused || document.hidden || reduceMotionMedia.matches) return;
+        if (document.hidden || reduceMotionMedia.matches) return;
         rotateTimer = window.setInterval(() => {
-            if (!document.hidden && !paused) {
-                void advanceWallpaper(true);
-            }
+            if (!document.hidden) void advanceWallpaper(true);
         }, ROTATE_INTERVAL_MS);
     };
 
-    const mountWallpaperAndDock = () => {
-        if (!document.body || stageEl) return;
+    const createHero = () => {
+        const hero = document.createElement("div");
+        hero.className = "jayson-account-hero";
+        hero.setAttribute("aria-hidden", "true");
 
-        applyColorTheme(getEffectiveTheme());
+        slidesEl = document.createElement("div");
+        slidesEl.className = "hero-slides";
+        const initialSlide = document.createElement("div");
+        initialSlide.className = "hero-image hero-image-current";
+        slidesEl.appendChild(initialSlide);
 
-        stageEl = document.createElement("div");
-        stageEl.className = "jayson-wallpaper-stage";
-        stageEl.setAttribute("aria-hidden", "true");
-
-        const layerA = document.createElement("div");
-        layerA.className = "jayson-wallpaper-layer is-active";
-        const layerB = document.createElement("div");
-        layerB.className = "jayson-wallpaper-layer";
         const scrim = document.createElement("div");
-        scrim.className = "jayson-wallpaper-scrim";
+        scrim.className = "hero-scrim";
 
-        stageEl.append(layerA, layerB, scrim);
-        document.body.prepend(stageEl);
-        layers = [layerA, layerB];
+        const waves = document.createElement("div");
+        waves.className = "hero-waves";
+        waves.innerHTML =
+            '<svg viewBox="0 24 150 28" preserveAspectRatio="none" shape-rendering="geometricPrecision">' +
+            '<defs><path id="jayson-acct-wave" d="M-160 44c30 0 58-18 88-18s58 18 88 18 58-18 88-18 58 18 88 18v48h-352z"/></defs>' +
+            '<g><use class="wave-layer wave-layer-one" href="#jayson-acct-wave" x="48" y="0"/>' +
+            '<use class="wave-layer wave-layer-two" href="#jayson-acct-wave" x="48" y="3"/>' +
+            '<use class="wave-layer wave-layer-three" href="#jayson-acct-wave" x="48" y="5"/>' +
+            '<use class="wave-layer wave-layer-four" href="#jayson-acct-wave" x="48" y="7"/></g></svg>';
+
+        hero.append(slidesEl, scrim, waves);
+        document.body.prepend(hero);
+    };
+
+    const createMastheadControls = () => {
+        const wrap = document.createElement("div");
+        wrap.className = "jayson-acct-controls";
+        wrap.setAttribute("role", "group");
+        wrap.setAttribute("aria-label", t("页面外观控制", "Appearance controls"));
+
+        nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "jayson-acct-btn";
+        setBtnIcon(nextBtn, ICONS.next, t("切换壁纸", "Next wallpaper"));
+        nextBtn.addEventListener("click", () => {
+            void advanceWallpaper(true);
+            startRotation();
+        });
+
+        themeBtn = document.createElement("button");
+        themeBtn.type = "button";
+        themeBtn.className = "jayson-acct-btn";
+        themeBtn.addEventListener("click", () => {
+            const nextTheme = getEffectiveTheme() === "dark" ? "light" : "dark";
+            writeStorage(localStorage, STORAGE_COLOR_KEY, nextTheme);
+            applyColorTheme(nextTheme);
+            syncControls();
+        });
+
+        const blogLink = document.createElement("a");
+        blogLink.href = BLOG_HOME_URL;
+        blogLink.className = "jayson-acct-btn";
+        blogLink.rel = "noopener";
+        setBtnIcon(blogLink, ICONS.blog, t("返回 Jayson's Blog", "Back to Jayson's Blog"));
+
+        wrap.append(nextBtn, themeBtn, blogLink);
+        syncControls();
+        return wrap;
+    };
+
+    const attachControlsToMasthead = () => {
+        const masthead = document.querySelector(".pf-v5-c-masthead");
+        if (!masthead || masthead.querySelector(".jayson-acct-controls")) return Boolean(masthead);
+        masthead.appendChild(createMastheadControls());
+        return true;
+    };
+
+    const mount = () => {
+        if (!document.body || slidesEl) return;
+        applyColorTheme(getEffectiveTheme());
+        createHero();
 
         const storedIndex = Number(readStorage(sessionStorage, SESSION_WP_INDEX_KEY));
         if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < localUrls.length) {
@@ -345,86 +379,52 @@
         const savedUrl = readStorage(sessionStorage, SESSION_WP_URL_KEY);
         const validSavedUrl =
             savedUrl &&
-            (savedUrl.startsWith("https://") || savedUrl.startsWith(window.location.origin) || savedUrl.startsWith("/"))
+            (savedUrl.startsWith("https://") ||
+                savedUrl.startsWith(window.location.origin) ||
+                savedUrl.startsWith("/"))
                 ? savedUrl
                 : "";
 
         if (validSavedUrl) {
             if (fallbackInitial) {
-                stageEl.style.backgroundImage = cssUrl(fallbackInitial);
+                slidesEl.style.backgroundImage = cssUrl(fallbackInitial);
+                slidesEl.style.backgroundPosition = "center 35%";
+                slidesEl.style.backgroundSize = "cover";
             }
-            showUrl(validSavedUrl, true);
+            showWallpaper(validSavedUrl, true);
         } else if (fallbackInitial) {
-            showUrl(fallbackInitial, true);
+            showWallpaper(fallbackInitial, true);
             if (!reduceMotionMedia.matches) {
                 window.setTimeout(() => {
-                    if (!paused && !document.hidden) {
-                        void advanceWallpaper(true);
-                    }
-                }, 450);
+                    if (!document.hidden) void advanceWallpaper(true);
+                }, 500);
             }
         }
 
-        const dock = document.createElement("div");
-        dock.className = "jayson-corner-dock";
-        dock.setAttribute("role", "toolbar");
-        dock.setAttribute("aria-label", t("页面外观控制", "Appearance controls"));
-
-        nextBtn = document.createElement("button");
-        nextBtn.type = "button";
-        nextBtn.className = "jayson-dock-btn";
-        setButtonIcon(nextBtn, ICONS.next, t("切换下一张壁纸", "Next wallpaper"));
-        nextBtn.addEventListener("click", () => {
-            void advanceWallpaper(true);
-            startRotation();
-        });
-
-        pauseBtn = document.createElement("button");
-        pauseBtn.type = "button";
-        pauseBtn.className = "jayson-dock-btn";
-        pauseBtn.addEventListener("click", () => {
-            paused = !paused;
-            writeStorage(localStorage, STORAGE_PAUSED_KEY, String(paused));
-            if (paused) stopRotation();
-            else startRotation();
-            syncDockState();
-        });
-
-        themeBtn = document.createElement("button");
-        themeBtn.type = "button";
-        themeBtn.className = "jayson-dock-btn";
-        themeBtn.addEventListener("click", () => {
-            const nextTheme = getEffectiveTheme() === "dark" ? "light" : "dark";
-            writeStorage(localStorage, STORAGE_COLOR_KEY, nextTheme);
-            applyColorTheme(nextTheme);
-            syncDockState();
-        });
-
-        const blogLink = document.createElement("a");
-        blogLink.href = BLOG_HOME_URL;
-        blogLink.className = "jayson-dock-btn";
-        blogLink.rel = "noopener";
-        setButtonIcon(blogLink, ICONS.blog, t("返回 Jayson's Blog", "Back to Jayson's Blog"));
-
-        dock.append(nextBtn, pauseBtn, themeBtn, blogLink);
-        document.body.appendChild(dock);
-        syncDockState();
-
-        if (document.body.getAttribute("data-page-id") === "account") {
-            const observer = new MutationObserver(() => {
-                const saved = readStorage(localStorage, STORAGE_COLOR_KEY);
-                if (saved === "dark" || saved === "light") {
-                    const wantDark = saved === "dark";
-                    if (document.documentElement.classList.contains("pf-v5-theme-dark") !== wantDark) {
-                        document.documentElement.classList.toggle("pf-v5-theme-dark", wantDark);
-                    }
+        // Attach controls into React-rendered Masthead when it appears
+        if (!attachControlsToMasthead()) {
+            const bodyObserver = new MutationObserver(() => {
+                if (attachControlsToMasthead()) {
+                    bodyObserver.disconnect();
                 }
             });
-            observer.observe(document.documentElement, {
-                attributes: true,
-                attributeFilter: ["class"],
-            });
+            bodyObserver.observe(document.body, { childList: true, subtree: true });
         }
+
+        // Guard PatternFly dark class when user explicitly selected light/dark
+        const htmlObserver = new MutationObserver(() => {
+            const saved = readStorage(localStorage, STORAGE_COLOR_KEY);
+            if (saved === "dark" || saved === "light") {
+                const wantDark = saved === "dark";
+                if (document.documentElement.classList.contains("pf-v5-theme-dark") !== wantDark) {
+                    document.documentElement.classList.toggle("pf-v5-theme-dark", wantDark);
+                }
+            }
+        });
+        htmlObserver.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ["class"],
+        });
 
         document.addEventListener("visibilitychange", () => {
             if (document.hidden) stopRotation();
@@ -435,8 +435,8 @@
     };
 
     if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", mountWallpaperAndDock, { once: true });
+        document.addEventListener("DOMContentLoaded", mount, { once: true });
     } else {
-        mountWallpaperAndDock();
+        mount();
     }
 })();

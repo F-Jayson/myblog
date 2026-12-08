@@ -456,8 +456,8 @@ function DisplaySettingsPanel(props: DisplaySettingsProps) {
 	</div>;
 }
 
-const DEFAULT_LOGO_LIGHT = "/images/logo/site-light.png";
-const DEFAULT_LOGO_DARK = "/images/logo/site-dark.png";
+const DEFAULT_LOGO_LIGHT = "/images/logo/site-light.png?v=logo-2";
+const DEFAULT_LOGO_DARK = "/images/logo/site-dark.png?v=logo-2";
 
 function brandLogoSrc(site: { siteLogo?: string | null; siteLogoDark?: string | null }, dark: boolean) {
 	const preferred = (dark ? site.siteLogoDark : site.siteLogo)?.trim() ?? "";

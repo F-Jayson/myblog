@@ -1,7 +1,7 @@
 const chooser = document.querySelector("#registration-avatars");
 
 if (chooser) {
-    const form = chooser.form;
+    const form = chooser.form || chooser.closest("form");
     const fileInput = chooser.querySelector("#registration-avatar-file");
     const selection = chooser.querySelector("#registration-avatar-selection");
     const preview = chooser.querySelector("#registration-avatar-preview");

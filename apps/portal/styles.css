@@ -130,6 +130,9 @@ img { display: block; max-width: 100%; }
 	letter-spacing: .01em;
 }
 .brand img { width: 1.9rem; height: 1.9rem; object-fit: contain; }
+.brand-logo-dark { display: none; }
+:root.dark .brand-logo-light { display: none; }
+:root.dark .brand-logo-dark { display: block; }
 .icon-button {
 	display: inline-grid;
 	place-items: center;

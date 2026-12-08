@@ -1,179 +1,348 @@
-body[data-page-id="account"] {
-    --hue: 240;
-    --account-page: #edf1f8;
-    --account-surface: rgb(255 255 255 / 0.76);
-    --account-surface-strong: rgb(255 255 255 / 0.90);
-    --account-subcard: rgb(255 255 255 / 0.54);
-    --account-soft: rgb(238 244 252 / 0.74);
-    --account-text: #182234;
-    --account-muted: #4b5d78;
-    --account-line: rgb(24 42 74 / 0.13);
-    --account-glass-border: rgb(255 255 255 / 0.58);
-    --account-accent: #2d66c8;
-    --account-accent-hover: #2153ab;
-    --account-selected: rgb(45 102 200 / 0.14);
-    --account-shadow: 0 14px 40px rgb(16 32 62 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.72);
-    --account-pill-shadow: 0 8px 24px rgb(16 32 62 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.68);
-    --account-scrim: linear-gradient(
-        180deg,
-        rgb(238 244 252 / 0.24) 0%,
-        rgb(235 241 250 / 0.38) 55%,
-        rgb(230 238 249 / 0.54) 100%
-    );
-    --account-ease: cubic-bezier(0.4, 0, 0.2, 1);
+/* ==========================================================================
+   Jayson Account Console (auth.fjayson.com/realms/.../account)
+   Unified with Jayson's Blog (Firefly) & Login Theme
+   ========================================================================== */
 
+:root {
+    --hue: 240;
+    --page-bg: #eef1f8;
+    --card-bg: rgb(255 255 255 / 0.88);
+    --card-bg-solid: #ffffff;
+    --subcard-bg: #f6f8fd;
+    --btn-bg: #e8effa;
+    --btn-hover: #d8e5f8;
+    --primary: #5290e8;
+    --primary-strong: #3772d4;
+    --primary-strong-hover: #2961c2;
+    --primary-text: #ffffff;
+    --deep-text: #1b2434;
+    --muted-text: rgb(0 0 0 / 0.60);
+    --faint-text: rgb(0 0 0 / 0.50);
+    --line: rgb(0 0 0 / 0.09);
+    --line-strong: rgb(0 0 0 / 0.16);
+    --shadow: 0 8px 28px rgb(0 0 0 / 0.05);
+    --card-shadow: 0 14px 40px rgb(16 32 62 / 0.09), 0 2px 8px rgb(16 32 62 / 0.04);
+    --radius: 1rem;
+    --hero-fade-ms: 1100ms;
+    --ease: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+:root.dark,
+:root.jayson-theme-dark,
+:root.pf-v5-theme-dark {
+    color-scheme: dark;
+    --page-bg: #121722;
+    --card-bg: rgb(29 34 45 / 0.90);
+    --card-bg-solid: #202532;
+    --subcard-bg: #191f2b;
+    --btn-bg: #2c3547;
+    --btn-hover: #364158;
+    --primary: #7ab1ff;
+    --primary-strong: #6fa7f7;
+    --primary-strong-hover: #89b9fb;
+    --primary-text: #0d182b;
+    --deep-text: rgb(255 255 255 / 0.92);
+    --muted-text: rgb(255 255 255 / 0.68);
+    --faint-text: rgb(255 255 255 / 0.56);
+    --line: rgb(255 255 255 / 0.11);
+    --line-strong: rgb(255 255 255 / 0.20);
+    --shadow: 0 12px 32px rgb(0 0 0 / 0.28);
+    --card-shadow: 0 20px 52px rgb(0 0 0 / 0.40);
+}
+
+@supports (color: oklch(0% 0 0)) {
+    :root {
+        --page-bg: oklch(0.95 0.01 var(--hue));
+        --primary: oklch(0.70 0.14 var(--hue));
+        --primary-strong: oklch(0.58 0.16 var(--hue));
+        --primary-strong-hover: oklch(0.51 0.17 var(--hue));
+        --btn-bg: oklch(0.95 0.025 var(--hue));
+        --btn-hover: oklch(0.90 0.05 var(--hue));
+        --deep-text: oklch(0.25 0.02 var(--hue));
+    }
+    :root.dark,
+    :root.jayson-theme-dark,
+    :root.pf-v5-theme-dark {
+        --page-bg: oklch(0.16 0.014 var(--hue));
+        --card-bg: oklch(0.23 0.015 var(--hue) / 0.92);
+        --card-bg-solid: oklch(0.23 0.015 var(--hue));
+        --subcard-bg: oklch(0.19 0.015 var(--hue));
+        --primary: oklch(0.75 0.13 var(--hue));
+        --primary-strong: oklch(0.72 0.14 var(--hue));
+        --primary-strong-hover: oklch(0.78 0.13 var(--hue));
+        --btn-bg: oklch(0.31 0.030 var(--hue));
+        --btn-hover: oklch(0.37 0.038 var(--hue));
+    }
+}
+
+html,
+body {
+    min-height: 100dvh;
+    background-color: var(--page-bg);
+    color: var(--deep-text);
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+body {
     position: relative;
     isolation: isolate;
-    min-height: 100dvh;
-    background-color: var(--account-page);
-    background-image: var(--account-scrim), url(../images/wallpapers/d1.avif);
-    background-position: center 35%;
-    background-size: cover;
-    background-attachment: fixed;
-    color: var(--account-text);
-    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+    margin: 0;
+    overflow-x: clip;
 }
 
-@supports (color: oklch(0% 0 0)) {
-    body[data-page-id="account"] {
-        --account-page: oklch(0.95 0.01 var(--hue));
-        --account-accent: oklch(0.55 0.16 var(--hue));
-        --account-accent-hover: oklch(0.48 0.17 var(--hue));
-    }
+/* Override PatternFly v5 global design tokens everywhere (including portaled menus, modals & toasts) */
+:root,
+body,
+body :is(.pf-v5-c-page, .pf-v5-c-masthead, .pf-m-dark, .pf-m-light, .pf-v5-c-backdrop, .pf-v5-c-menu, .pf-v5-c-modal-box, .pf-v5-c-alert-group) {
+    --pf-v5-global--FontFamily--text: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --pf-v5-global--FontFamily--heading: var(--pf-v5-global--FontFamily--text);
+    --pf-v5-global--BackgroundColor--100: var(--card-bg-solid);
+    --pf-v5-global--BackgroundColor--150: var(--subcard-bg);
+    --pf-v5-global--BackgroundColor--200: var(--btn-bg);
+    --pf-v5-global--Color--100: var(--deep-text);
+    --pf-v5-global--Color--200: var(--muted-text);
+    --pf-v5-global--Color--light-100: var(--deep-text);
+    --pf-v5-global--BorderColor--100: var(--line);
+    --pf-v5-global--BorderColor--200: var(--line-strong);
+    --pf-v5-global--BorderColor--300: var(--line);
+    --pf-v5-global--primary-color--100: var(--primary-strong);
+    --pf-v5-global--primary-color--200: var(--primary-strong-hover);
+    --pf-v5-global--link--Color: var(--primary-strong);
+    --pf-v5-global--link--Color--hover: var(--primary-strong-hover);
+    --pf-v5-global--link--Color--visited: var(--primary-strong);
+    --pf-v5-global--active-color--100: var(--primary-strong);
+    --pf-v5-global--BoxShadow--sm: var(--shadow);
+    --pf-v5-global--BoxShadow--md: var(--card-shadow);
+    --pf-v5-global--BoxShadow--lg: var(--card-shadow);
 }
 
-.pf-v5-theme-dark body[data-page-id="account"],
-:root.jayson-theme-dark body[data-page-id="account"] {
-    color-scheme: dark;
-    --account-page: #0d131f;
-    --account-surface: rgb(18 25 39 / 0.74);
-    --account-surface-strong: rgb(22 31 48 / 0.92);
-    --account-subcard: rgb(24 34 52 / 0.54);
-    --account-soft: rgb(32 44 66 / 0.66);
-    --account-text: #eef4ff;
-    --account-muted: #b0c2dc;
-    --account-line: rgb(180 206 245 / 0.16);
-    --account-glass-border: rgb(255 255 255 / 0.15);
-    --account-accent: #7cb3ff;
-    --account-accent-hover: #9bc6ff;
-    --account-selected: rgb(124 179 255 / 0.18);
-    --account-shadow: 0 18px 48px rgb(0 0 0 / 0.42), inset 0 1px 0 rgb(255 255 255 / 0.10);
-    --account-pill-shadow: 0 10px 28px rgb(0 0 0 / 0.38), inset 0 1px 0 rgb(255 255 255 / 0.10);
-    --account-scrim: linear-gradient(
-        180deg,
-        rgb(9 14 24 / 0.44) 0%,
-        rgb(10 16 28 / 0.58) 55%,
-        rgb(8 13 22 / 0.72) 100%
-    );
+:root.dark,
+:root.jayson-theme-dark,
+:root.pf-v5-theme-dark {
+    --pf-v5-global--link--Color: var(--primary);
+    --pf-v5-global--link--Color--hover: var(--primary-strong-hover);
+    --pf-v5-global--link--Color--visited: var(--primary);
 }
 
-@supports (color: oklch(0% 0 0)) {
-    .pf-v5-theme-dark body[data-page-id="account"],
-    :root.jayson-theme-dark body[data-page-id="account"] {
-        --account-page: oklch(0.16 0.014 var(--hue));
-        --account-accent: oklch(0.76 0.13 var(--hue));
-        --account-accent-hover: oklch(0.82 0.12 var(--hue));
-    }
-}
+/* ==========================================================================
+   Firefly / Blog Top Hero Banner + 4-Layer Animated SVG Waves
+   ========================================================================== */
 
-/* Fullscreen rotating wallpaper stage matching blog.fjayson.com */
-body[data-page-id="account"] .jayson-wallpaper-stage {
-    position: fixed;
-    inset: 0;
+.jayson-account-hero {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
     z-index: 0;
+    height: min(32vh, 18.5rem);
+    min-height: 13.5rem;
     overflow: hidden;
     pointer-events: none;
-    background-color: var(--account-page);
-    background-position: center 35%;
-    background-size: cover;
+    background: #152030;
 }
 
-body[data-page-id="account"] .jayson-wallpaper-layer {
+.jayson-account-hero .hero-slides {
     position: absolute;
-    inset: -1.5%;
+    inset: 0;
+    z-index: 0;
+}
+
+.jayson-account-hero .hero-image {
+    position: absolute;
+    inset: 0;
     background-position: center 35%;
     background-size: cover;
     background-repeat: no-repeat;
-    opacity: 0;
-    transform: scale(1.03);
-    transition: opacity 1.1s var(--account-ease);
-    will-change: opacity;
 }
 
-body[data-page-id="account"] .jayson-wallpaper-layer.is-active {
-    opacity: 1;
+.jayson-account-hero .hero-image-outgoing {
+    z-index: 1;
+    animation: jayson-acct-fade-out var(--hero-fade-ms) ease both;
 }
 
-body[data-page-id="account"] .jayson-wallpaper-scrim {
+.jayson-account-hero .hero-image-current.is-crossfading {
+    z-index: 2;
+    animation: jayson-acct-fade-in var(--hero-fade-ms) ease both;
+}
+
+@keyframes jayson-acct-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@keyframes jayson-acct-fade-out {
+    from { opacity: 1; }
+    to { opacity: 0; }
+}
+
+.jayson-account-hero .hero-scrim {
     position: absolute;
     inset: 0;
-    background: var(--account-scrim);
-    transition: background .25s var(--account-ease);
+    z-index: 1;
+    background: linear-gradient(to bottom, rgb(0 0 0 / 0.22), rgb(0 0 0 / 0.16) 45%, rgb(0 0 0 / 0.30) 78%, var(--page-bg) 100%);
 }
 
-body[data-page-id="account"] #app {
+:root.dark .jayson-account-hero .hero-scrim,
+:root.jayson-theme-dark .jayson-account-hero .hero-scrim,
+:root.pf-v5-theme-dark .jayson-account-hero .hero-scrim {
+    background: linear-gradient(to bottom, rgb(0 0 0 / 0.38), rgb(0 0 0 / 0.28) 45%, rgb(0 0 0 / 0.48) 78%, var(--page-bg) 100%);
+}
+
+.jayson-account-hero .hero-waves {
+    position: absolute;
+    right: 0;
+    bottom: -1px;
+    left: 0;
+    z-index: 3;
+    height: 10vh;
+    min-height: 3rem;
+    max-height: 5rem;
+    overflow: hidden;
+    color: var(--page-bg);
+}
+
+.jayson-account-hero .hero-waves svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.jayson-account-hero .hero-waves path,
+.jayson-account-hero .hero-waves use {
+    fill: currentColor;
+}
+
+.jayson-account-hero .wave-layer {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: jayson-acct-wave 25s cubic-bezier(0.5, 0.5, 0.45, 0.5) infinite;
+}
+
+.jayson-account-hero .wave-layer-one { opacity: 0.25; animation-duration: 7s; animation-delay: -2s; }
+.jayson-account-hero .wave-layer-two { opacity: 0.50; animation-duration: 10s; animation-delay: -3s; }
+.jayson-account-hero .wave-layer-three { opacity: 0.68; animation-duration: 13s; animation-delay: -4s; }
+.jayson-account-hero .wave-layer-four { opacity: 0.88; animation-duration: 20s; animation-delay: -5s; }
+
+@keyframes jayson-acct-wave {
+    from { transform: translate3d(-90px, 0, 0); }
+    to { transform: translate3d(85px, 0, 0); }
+}
+
+#app {
     position: relative;
     z-index: 1;
 }
 
-/* Set tokens on PatternFly's contextual themes as well as the page root. */
-body[data-page-id="account"] :is(.pf-v5-c-page, .pf-v5-c-masthead, .pf-m-dark, .pf-m-light, .pf-v5-c-backdrop) {
-    --pf-v5-global--FontFamily--text: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
-    --pf-v5-global--FontFamily--heading: var(--pf-v5-global--FontFamily--text);
-    --pf-v5-global--BackgroundColor--100: var(--account-surface-strong);
-    --pf-v5-global--BackgroundColor--150: var(--account-soft);
-    --pf-v5-global--BackgroundColor--200: var(--account-soft);
-    --pf-v5-global--Color--100: var(--account-text);
-    --pf-v5-global--Color--200: var(--account-muted);
-    --pf-v5-global--Color--light-100: var(--account-text);
-    --pf-v5-global--BorderColor--100: var(--account-line);
-    --pf-v5-global--primary-color--100: var(--account-accent);
-    --pf-v5-global--primary-color--200: var(--account-accent-hover);
-    --pf-v5-global--link--Color: var(--account-accent);
-    --pf-v5-global--link--Color--hover: var(--account-accent-hover);
-    --pf-v5-global--link--Color--visited: var(--account-accent);
-    --pf-v5-global--active-color--100: var(--account-accent);
+/* ==========================================================================
+   Account Console Loading Screen (Clean Blog Glass Card)
+   ========================================================================== */
+
+.keycloak__loading-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    min-height: 100dvh;
+    padding: 2rem 1rem;
+    background: transparent !important;
+    color: var(--deep-text);
 }
 
-body[data-page-id="account"] .keycloak__loading-container {
-    color: var(--account-text);
-    background: transparent;
+.keycloak__loading-container::before {
+    content: "";
+    display: none;
 }
+
+.keycloak__loading-container > * {
+    position: relative;
+    z-index: 2;
+}
+
+main.container:has(.keycloak__loading-container) {
+    display: grid;
+    place-items: center;
+    min-height: 100dvh;
+    padding: 1.5rem;
+}
+
+main.container:has(.keycloak__loading-container) .keycloak__loading-container {
+    min-height: auto;
+    width: min(92vw, 24rem);
+    padding: 2.25rem 2rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--card-bg) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(135%);
+    backdrop-filter: blur(14px) saturate(135%);
+    box-shadow: var(--card-shadow);
+    text-align: center;
+}
+
+.pf-v5-c-spinner {
+    --pf-v5-c-spinner--Color: var(--primary);
+}
+
+#loading-text {
+    margin: 0;
+    color: var(--deep-text);
+    font-size: 0.96rem;
+    font-weight: 650;
+}
+
+/* ==========================================================================
+   Page Shell, Masthead (Blog Navbar), Sidebar & Main Card
+   ========================================================================== */
 
 body[data-page-id="account"] .pf-v5-c-page {
     --pf-v5-c-page--BackgroundColor: transparent;
-    --pf-v5-c-page__sidebar--Width: 15.5rem;
-    --pf-v5-c-page--inset: clamp(1rem, 3vw, 2rem);
-    --pf-v5-c-page--xl--inset: clamp(1rem, 3vw, 2rem);
-    width: min(94%, 88rem);
+    --pf-v5-c-page__sidebar--Width: 16rem;
+    --pf-v5-c-page--inset: clamp(1rem, 3vw, 1.85rem);
+    --pf-v5-c-page--xl--inset: clamp(1rem, 3vw, 1.85rem);
+    width: min(92vw, 84rem);
     height: auto;
     min-height: 100dvh;
     margin: 0 auto;
-    padding: 0 0 5rem;
+    padding: 0 0 3rem;
     gap: 1.25rem;
+    background: transparent;
 }
 
-body[data-page-id="account"] :is(.pf-v5-c-masthead, .pf-v5-c-page__sidebar, .pf-v5-c-page__main) {
-    border: 1px solid var(--account-glass-border);
-    border-radius: 1.1rem;
-    background: var(--account-surface);
-    backdrop-filter: blur(16px) saturate(140%);
-    -webkit-backdrop-filter: blur(16px) saturate(140%);
-    box-shadow: var(--account-shadow);
-    color: var(--account-text);
+body[data-page-id="account"] :is(.pf-v5-c-page__sidebar, .pf-v5-c-page__main) {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--card-bg);
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    backdrop-filter: blur(14px) saturate(130%);
+    box-shadow: var(--card-shadow);
+    color: var(--deep-text);
 }
 
 body[data-page-id="account"] .pf-v5-c-masthead {
+    --pf-v5-c-masthead--BackgroundColor: transparent;
     --pf-v5-c-masthead--c-toolbar--BackgroundColor: transparent;
     display: flex;
     align-items: center;
-    gap: .35rem;
-    position: relative;
-    z-index: 30;
-    min-height: 4.35rem;
-    padding-inline: clamp(.7rem, 2vw, 1.3rem);
+    gap: 0.4rem;
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    min-height: 4.5rem;
+    padding-inline: clamp(0.75rem, 2vw, 1.25rem);
+    border: 1px solid rgb(255 255 255 / 0.24);
     border-top: 0;
-    border-radius: 0 0 1.05rem 1.05rem;
+    border-radius: 0 0 0.75rem 0.75rem;
+    background: color-mix(in srgb, var(--card-bg) 72%, transparent);
+    -webkit-backdrop-filter: blur(10px) saturate(135%);
+    backdrop-filter: blur(10px) saturate(135%);
+    box-shadow: var(--shadow);
+    color: var(--deep-text);
+}
+
+:root.dark body[data-page-id="account"] .pf-v5-c-masthead,
+:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-masthead,
+:root.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-masthead {
+    border-color: rgb(255 255 255 / 0.12);
 }
 
 body[data-page-id="account"] .pf-v5-c-masthead__content {
@@ -193,39 +362,24 @@ body[data-page-id="account"] .pf-v5-c-masthead__toggle {
     margin: 0;
 }
 
-body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle {
-    --pf-v5-c-menu-toggle--Color: var(--account-text);
-    --pf-v5-c-menu-toggle--BackgroundColor: var(--account-soft);
-    --pf-v5-c-menu-toggle--hover--BackgroundColor: var(--account-selected);
-    --pf-v5-c-menu-toggle--before--BorderTopColor: var(--account-line);
-    --pf-v5-c-menu-toggle--before--BorderRightColor: var(--account-line);
-    --pf-v5-c-menu-toggle--before--BorderBottomColor: var(--account-line);
-    --pf-v5-c-menu-toggle--before--BorderLeftColor: var(--account-line);
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle__text {
-    max-width: min(26vw, 16rem);
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
 body[data-page-id="account"] .pf-v5-c-masthead__brand {
     display: inline-flex;
     align-items: center;
-    gap: .58rem;
-    color: var(--account-text);
+    gap: 0.58rem;
+    color: var(--deep-text);
     text-decoration: none;
 }
 
 body[data-page-id="account"] .pf-v5-c-masthead__brand img {
-    width: 2rem;
-    height: 2rem;
+    width: 1.9rem;
+    height: 1.9rem;
     object-fit: contain;
 }
 
-.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-masthead__brand img,
-:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-masthead__brand img {
-    content: url(../images/site-dark.png);
+:root.dark body[data-page-id="account"] .pf-v5-c-masthead__brand img,
+:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-masthead__brand img,
+:root.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-masthead__brand img {
+    content: url(../images/site-dark.png?v=logo-2);
 }
 
 body[data-page-id="account"] .pf-v5-c-masthead__brand::after {
@@ -239,32 +393,104 @@ body[data-page-id="account"]:lang(zh) .pf-v5-c-masthead__brand::after {
 }
 
 body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-button {
-    color: var(--account-text);
+    color: var(--deep-text);
 }
 
+body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle {
+    --pf-v5-c-menu-toggle--Color: var(--deep-text);
+    --pf-v5-c-menu-toggle--BackgroundColor: var(--btn-bg);
+    --pf-v5-c-menu-toggle--hover--BackgroundColor: var(--btn-hover);
+    --pf-v5-c-menu-toggle--before--BorderTopColor: var(--line);
+    --pf-v5-c-menu-toggle--before--BorderRightColor: var(--line);
+    --pf-v5-c-menu-toggle--before--BorderBottomColor: var(--line);
+    --pf-v5-c-menu-toggle--before--BorderLeftColor: var(--line);
+    border-radius: 0.65rem;
+}
+
+body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle__text {
+    max-width: min(24vw, 14rem);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Integrated Navbar Controls (Theme + Wallpaper + Back to Blog) */
+.jayson-acct-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin-inline-start: 0.35rem;
+}
+
+.jayson-acct-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 2.45rem;
+    height: 2.45rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0.62rem;
+    background: transparent;
+    color: var(--muted-text);
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.jayson-acct-btn:hover {
+    background: var(--btn-bg);
+    color: var(--primary-strong);
+}
+
+:root.dark .jayson-acct-btn:hover,
+:root.jayson-theme-dark .jayson-acct-btn:hover,
+:root.pf-v5-theme-dark .jayson-acct-btn:hover {
+    color: var(--primary);
+}
+
+.jayson-acct-btn:active {
+    transform: scale(0.94);
+}
+
+.jayson-acct-btn.is-spinning svg {
+    animation: jayson-acct-spin 0.85s linear infinite;
+}
+
+@keyframes jayson-acct-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* Sidebar Navigation */
 body[data-page-id="account"] .pf-v5-c-page__sidebar {
     position: relative;
     z-index: 20;
     align-self: start;
+    margin-top: 1.4rem;
 }
 
 body[data-page-id="account"] .pf-v5-c-page__sidebar-body {
-    padding: .75rem;
+    padding: 0.75rem;
 }
 
 body[data-page-id="account"] .pf-v5-c-nav {
-    --pf-v5-c-nav__link--Color: var(--account-muted);
-    --pf-v5-c-nav__link--hover--Color: var(--account-text);
-    --pf-v5-c-nav__link--hover--BackgroundColor: var(--account-soft);
-    --pf-v5-c-nav__link--m-current--Color: var(--account-accent);
-    --pf-v5-c-nav__link--m-current--BackgroundColor: var(--account-selected);
-    --pf-v5-c-nav__link--m-current--after--BorderColor: var(--account-accent);
+    --pf-v5-c-nav__link--Color: var(--muted-text);
+    --pf-v5-c-nav__link--hover--Color: var(--deep-text);
+    --pf-v5-c-nav__link--hover--BackgroundColor: var(--btn-bg);
+    --pf-v5-c-nav__link--m-current--Color: var(--primary-strong);
+    --pf-v5-c-nav__link--m-current--BackgroundColor: var(--btn-bg);
+    --pf-v5-c-nav__link--m-current--after--BorderColor: var(--primary-strong);
+}
+
+:root.dark body[data-page-id="account"] .pf-v5-c-nav,
+:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-nav,
+:root.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-nav {
+    --pf-v5-c-nav__link--m-current--Color: var(--primary);
+    --pf-v5-c-nav__link--m-current--after--BorderColor: var(--primary);
 }
 
 body[data-page-id="account"] .pf-v5-c-nav__link {
-    border-radius: .68rem;
+    border-radius: 0.65rem;
     font-weight: 600;
-    transition: background-color .16s var(--account-ease), color .16s var(--account-ease);
 }
 
 body[data-page-id="account"] .pf-v5-c-nav__link::after {
@@ -272,16 +498,18 @@ body[data-page-id="account"] .pf-v5-c-nav__link::after {
 }
 
 body[data-page-id="account"] .pf-v5-c-nav__item::before {
-    border-block-end-color: var(--account-line);
+    border-block-end-color: var(--line);
 }
 
+/* Main Content Area */
 body[data-page-id="account"] .pf-v5-c-page__main {
     position: relative;
     z-index: 10;
     align-self: start;
     height: auto;
     min-width: 0;
-    min-height: 25rem;
+    min-height: 26rem;
+    margin-top: 1.4rem;
 }
 
 body[data-page-id="account"] .pf-v5-c-page__main-section {
@@ -290,8 +518,8 @@ body[data-page-id="account"] .pf-v5-c-page__main-section {
 }
 
 body[data-page-id="account"] .pf-v5-c-page__main h1 {
-    color: var(--account-text);
-    font-size: clamp(1.55rem, 3vw, 1.95rem);
+    color: var(--deep-text);
+    font-size: clamp(1.45rem, 2.8vw, 1.85rem);
     font-weight: 760;
     line-height: 1.3;
 }
@@ -299,149 +527,124 @@ body[data-page-id="account"] .pf-v5-c-page__main h1 {
 body[data-page-id="account"] .pf-v5-c-page__main h1::before {
     content: "";
     display: inline-block;
-    width: .26rem;
-    height: .82em;
-    margin-inline-end: .6rem;
-    border-radius: 999px;
-    background: var(--account-accent);
-    vertical-align: -.04em;
+    width: 0.25rem;
+    height: 0.88em;
+    margin-inline-end: 0.58rem;
+    border-radius: 0.2rem;
+    background: var(--primary);
+    vertical-align: -0.06em;
 }
 
 body[data-page-id="account"] .pf-v5-c-content p {
-    color: var(--account-muted);
+    color: var(--muted-text);
 }
 
+/* Tables, Data Lists, Sub-cards, Forms & Buttons */
 body[data-page-id="account"] :is(.pf-v5-c-table, .pf-v5-c-data-list) {
     --pf-v5-c-table--BackgroundColor: transparent;
-    --pf-v5-c-table--BorderColor: var(--account-line);
+    --pf-v5-c-table--BorderColor: var(--line);
     --pf-v5-c-data-list--BackgroundColor: transparent;
-    --pf-v5-c-data-list--BorderTopColor: var(--account-line);
-    --pf-v5-c-data-list__item--BorderBottomColor: var(--account-line);
+    --pf-v5-c-data-list--BorderTopColor: var(--line);
+    --pf-v5-c-data-list__item--BorderBottomColor: var(--line);
     --pf-v5-c-data-list__item--BackgroundColor: transparent;
     overflow-wrap: anywhere;
 }
 
 body[data-page-id="account"] :is(.pf-v5-c-table thead, #applications-list-header) {
-    background: var(--account-soft);
-    border-radius: .6rem;
+    background: var(--btn-bg);
+    border-radius: 0.6rem;
 }
 
 body[data-page-id="account"] #applications-list > .pf-v5-c-data-list__item {
-    border-color: var(--account-line);
+    border-color: var(--line);
 }
 
 body[data-page-id="account"] .pf-v5-c-card {
-    --pf-v5-c-card--BackgroundColor: var(--account-subcard);
-    border: 1px solid var(--account-line);
+    --pf-v5-c-card--BackgroundColor: var(--subcard-bg);
+    border: 1px solid var(--line);
+    border-radius: 0.85rem;
     box-shadow: none;
 }
 
 body[data-page-id="account"] .pf-v5-c-form-control {
-    --pf-v5-c-form-control--BackgroundColor: var(--account-subcard);
-    --pf-v5-c-form-control--before--BorderTopColor: var(--account-line);
-    --pf-v5-c-form-control--before--BorderRightColor: var(--account-line);
-    --pf-v5-c-form-control--before--BorderBottomColor: var(--account-line);
-    --pf-v5-c-form-control--before--BorderLeftColor: var(--account-line);
-    --pf-v5-c-form-control--Color: var(--account-text);
+    --pf-v5-c-form-control--BackgroundColor: var(--btn-bg);
+    --pf-v5-c-form-control--before--BorderTopColor: var(--line);
+    --pf-v5-c-form-control--before--BorderRightColor: var(--line);
+    --pf-v5-c-form-control--before--BorderBottomColor: var(--line);
+    --pf-v5-c-form-control--before--BorderLeftColor: var(--line);
+    --pf-v5-c-form-control--after--BorderBottomColor: var(--primary);
+    --pf-v5-c-form-control--Color: var(--deep-text);
+    border-radius: 0.65rem;
+}
+
+body[data-page-id="account"] .pf-v5-c-button {
+    border-radius: 0.65rem;
+    font-weight: 650;
+}
+
+body[data-page-id="account"] .pf-v5-c-button.pf-m-primary {
+    --pf-v5-c-button--m-primary--BackgroundColor: var(--primary-strong);
+    --pf-v5-c-button--m-primary--hover--BackgroundColor: var(--primary-strong-hover);
+    --pf-v5-c-button--m-primary--Color: var(--primary-text);
+    --pf-v5-c-button--m-primary--hover--Color: var(--primary-text);
+}
+
+body[data-page-id="account"] .pf-v5-c-button.pf-m-secondary {
+    --pf-v5-c-button--m-secondary--BackgroundColor: var(--btn-bg);
+    --pf-v5-c-button--m-secondary--Color: var(--deep-text);
+    --pf-v5-c-button--m-secondary--hover--BackgroundColor: var(--btn-hover);
+    --pf-v5-c-button--m-secondary--after--BorderColor: var(--line);
 }
 
 body[data-page-id="account"] .pf-v5-c-button.pf-m-link {
-    --pf-v5-c-button--m-link--Color: var(--account-accent);
-    --pf-v5-c-button--m-link--hover--Color: var(--account-accent-hover);
+    --pf-v5-c-button--m-link--Color: var(--primary-strong);
+    --pf-v5-c-button--m-link--hover--Color: var(--primary-strong-hover);
 }
 
-body[data-page-id="account"] :is(.pf-v5-c-button, .pf-v5-c-menu-toggle, .pf-v5-c-form-control) {
-    border-radius: .65rem;
+:root.dark body[data-page-id="account"] .pf-v5-c-button.pf-m-link,
+:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-button.pf-m-link,
+:root.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-button.pf-m-link {
+    --pf-v5-c-button--m-link--Color: var(--primary);
+    --pf-v5-c-button--m-link--hover--Color: var(--primary-strong-hover);
 }
 
-body[data-page-id="account"] :is(.pf-v5-c-button, .pf-v5-c-menu-toggle, .pf-v5-c-form-control)::after {
-    border-radius: inherit;
-}
-
+body[data-page-id="account"] :is(.pf-v5-c-button, .pf-v5-c-menu-toggle, .pf-v5-c-form-control)::after,
 body[data-page-id="account"] .pf-v5-c-menu-toggle::before {
     border-radius: inherit;
 }
 
-body[data-page-id="account"] .pf-v5-c-button.pf-m-primary {
-    --pf-v5-c-button--m-primary--Color: #fff;
-    --pf-v5-c-button--m-primary--hover--Color: #fff;
+/* Portaled Menus, Modals & Alerts (styled cleanly even when mounted directly on body) */
+.pf-v5-c-menu,
+.pf-v5-c-modal-box {
+    --pf-v5-c-menu--BackgroundColor: var(--card-bg-solid);
+    --pf-v5-c-menu__item--Color: var(--deep-text);
+    --pf-v5-c-menu__list-item--hover--BackgroundColor: var(--btn-bg);
+    --pf-v5-c-modal-box--BackgroundColor: var(--card-bg-solid);
+    border: 1px solid var(--line);
+    border-radius: 0.9rem;
+    background: var(--card-bg-solid);
+    box-shadow: var(--card-shadow);
+    color: var(--deep-text);
 }
 
-.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-button.pf-m-primary,
-:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-button.pf-m-primary {
-    --pf-v5-c-button--m-primary--Color: #0d1b33;
-    --pf-v5-c-button--m-primary--hover--Color: #0d1b33;
+.pf-v5-c-alert {
+    border: 1px solid var(--line);
+    border-radius: 0.8rem;
+    box-shadow: var(--shadow);
 }
 
-body[data-page-id="account"] :is(.pf-v5-c-menu, .pf-v5-c-modal-box, .pf-v5-c-card) {
-    border-radius: .95rem;
+.pf-v5-c-label {
+    border-radius: 0.5rem;
 }
 
-body[data-page-id="account"] :is(.pf-v5-c-menu, .pf-v5-c-modal-box) {
-    border: 1px solid var(--account-glass-border);
-    background: var(--account-surface-strong);
-    backdrop-filter: blur(18px) saturate(140%);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
-    box-shadow: var(--account-shadow);
-}
-
-body[data-page-id="account"] :focus-visible {
-    outline: 2px solid var(--account-accent);
+:focus-visible {
+    outline: 2px solid var(--primary);
     outline-offset: 2px;
 }
 
-/* Floating glass corner dock matching blog.fjayson.com */
-body[data-page-id="account"] .jayson-corner-dock {
-    position: fixed;
-    right: clamp(.75rem, 2.2vw, 1.35rem);
-    bottom: clamp(.75rem, 2.2vw, 1.35rem);
-    z-index: 60;
-    display: inline-flex;
-    align-items: center;
-    gap: .32rem;
-    padding: .34rem;
-    border: 1px solid var(--account-glass-border);
-    border-radius: .95rem;
-    background: var(--account-surface);
-    backdrop-filter: blur(14px) saturate(140%);
-    -webkit-backdrop-filter: blur(14px) saturate(140%);
-    box-shadow: var(--account-pill-shadow);
-}
-
-body[data-page-id="account"] .jayson-dock-btn {
-    display: inline-grid;
-    place-items: center;
-    width: 2.3rem;
-    height: 2.3rem;
-    padding: 0;
-    border: 0;
-    border-radius: .65rem;
-    background: transparent;
-    color: var(--account-muted);
-    text-decoration: none;
-    cursor: pointer;
-    transition: background-color .16s var(--account-ease), color .16s var(--account-ease), transform .14s var(--account-ease);
-}
-
-body[data-page-id="account"] .jayson-dock-btn:hover,
-body[data-page-id="account"] .jayson-dock-btn[aria-pressed="true"] {
-    background: var(--account-selected);
-    color: var(--account-accent);
-}
-
-body[data-page-id="account"] .jayson-dock-btn:active {
-    transform: scale(.94);
-}
-
-body[data-page-id="account"] .jayson-dock-btn.is-spinning svg {
-    animation: jayson-spin .9s linear infinite;
-}
-
-@keyframes jayson-spin {
-    to {
-        transform: rotate(360deg);
-    }
-}
+/* ==========================================================================
+   Responsive Design
+   ========================================================================== */
 
 @media (max-width: 75rem) {
     body[data-page-id="account"] .pf-v5-c-page__sidebar {
@@ -450,6 +653,17 @@ body[data-page-id="account"] .jayson-dock-btn.is-spinning svg {
 }
 
 @media (max-width: 48rem) {
+    body[data-page-id="account"] .pf-v5-c-page {
+        width: 100%;
+        padding-inline: 0.55rem;
+        gap: 0.85rem;
+    }
+
+    body[data-page-id="account"] .pf-v5-c-page__sidebar,
+    body[data-page-id="account"] .pf-v5-c-page__main {
+        margin-top: 0.5rem;
+    }
+
     body[data-page-id="account"] .pf-v5-c-page__sidebar.pf-m-collapsed {
         visibility: hidden;
     }
@@ -464,13 +678,13 @@ body[data-page-id="account"] .jayson-dock-btn.is-spinning svg {
     }
 
     body[data-page-id="account"] #applications-list .pf-v5-c-data-list__item-row {
-        padding-inline: .2rem;
+        padding-inline: 0.2rem;
     }
 
     body[data-page-id="account"] #applications-list .pf-v5-c-data-list__item-content {
-        gap: .3rem .8rem;
-        padding-block: .65rem;
-        color: var(--account-muted);
+        gap: 0.3rem 0.8rem;
+        padding-block: 0.65rem;
+        color: var(--muted-text);
     }
 
     body[data-page-id="account"] #applications-list .pf-v5-c-data-list__cell {
@@ -483,27 +697,22 @@ body[data-page-id="account"] .jayson-dock-btn.is-spinning svg {
     }
 
     body[data-page-id="account"] #applications-list .pf-v5-c-data-list__expandable-content {
-        padding-inline-start: .65rem !important;
+        padding-inline-start: 0.65rem !important;
     }
 }
 
 @media (max-width: 40rem) {
-    body[data-page-id="account"] .pf-v5-c-page {
-        width: calc(100% - 1rem);
-        gap: .75rem;
-    }
-
     body[data-page-id="account"] .pf-v5-c-masthead__brand img {
         width: 1.65rem;
         height: 1.65rem;
     }
 
     body[data-page-id="account"] .pf-v5-c-masthead__brand::after {
-        font-size: .875rem;
+        font-size: 0.88rem;
     }
 
     body[data-page-id="account"] .pf-v5-c-masthead__toggle button {
-        padding-inline: .55rem;
+        padding-inline: 0.55rem;
     }
 }
 
@@ -515,15 +724,17 @@ body[data-page-id="account"] .jayson-dock-btn.is-spinning svg {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    body[data-page-id="account"] .jayson-wallpaper-layer,
-    body[data-page-id="account"] .jayson-dock-btn.is-spinning svg {
+    .jayson-account-hero .wave-layer,
+    .jayson-account-hero .hero-image-outgoing,
+    .jayson-account-hero .hero-image-current.is-crossfading,
+    .jayson-acct-btn.is-spinning svg {
         transition: none !important;
         animation: none !important;
     }
 }
 
 @media (forced-colors: active) {
-    body[data-page-id="account"] :focus-visible {
+    :focus-visible {
         outline-color: Highlight;
     }
 }

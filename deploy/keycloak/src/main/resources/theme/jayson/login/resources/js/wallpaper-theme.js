@@ -1,8 +1,8 @@
 (() => {
     "use strict";
 
-    if (window.__jaysonWallpaperThemeInit) return;
-    window.__jaysonWallpaperThemeInit = true;
+    if (window.__jaysonAuthUiInit) return;
+    window.__jaysonAuthUiInit = true;
 
     const LOCAL_WALLPAPERS = [
         "wallpapers/d1.avif",
@@ -13,11 +13,9 @@
         "wallpapers/d6.avif",
     ];
     const LIVE_WALLPAPER_API = "https://blog.fjayson.com/api/wallpaper";
-    const BLOG_HOME_URL = "https://blog.fjayson.com/";
-    const ROTATE_INTERVAL_MS = 25000;
-    const PRELOAD_TIMEOUT_MS = 10000;
+    const ROTATE_INTERVAL_MS = 22000;
+    const PRELOAD_TIMEOUT_MS = 9000;
     const STORAGE_COLOR_KEY = "jayson-auth-color-mode";
-    const STORAGE_PAUSED_KEY = "jayson-auth-wp-paused";
     const SESSION_WP_URL_KEY = "jayson-auth-wp-url";
     const SESSION_WP_INDEX_KEY = "jayson-auth-wp-index";
 
@@ -62,28 +60,37 @@
         return darkMedia.matches ? "dark" : "light";
     };
 
+    let themeBtn = null;
+    let wpNextBtn = null;
+
+    const syncThemeButton = () => {
+        if (!themeBtn) return;
+        const isDark = getEffectiveTheme() === "dark";
+        const label = isDark
+            ? t("切换为浅色主题", "Switch to light theme")
+            : t("切换为深色主题", "Switch to dark theme");
+        themeBtn.setAttribute("aria-pressed", String(isDark));
+        themeBtn.setAttribute("aria-label", label);
+        themeBtn.title = label;
+    };
+
     const applyColorTheme = (mode) => {
         const root = document.documentElement;
         const isDark = mode === "dark";
+        root.classList.toggle("dark", isDark);
         root.classList.toggle("jayson-theme-dark", isDark);
         root.classList.toggle("jayson-theme-light", !isDark);
         root.setAttribute("data-jayson-theme", isDark ? "dark" : "light");
-
-        // Synchronize PatternFly v5 dark class used by Keycloak Account Console
-        if (document.body && document.body.getAttribute("data-page-id") === "account") {
-            root.classList.toggle("pf-v5-theme-dark", isDark);
-        } else if (!document.body && window.location.pathname.includes("/account")) {
-            root.classList.toggle("pf-v5-theme-dark", isDark);
-        }
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", isDark ? "#141821" : "#eef1f8");
+        syncThemeButton();
     };
 
-    // Apply immediately to prevent theme flash
     applyColorTheme(getEffectiveTheme());
 
     darkMedia.addEventListener("change", () => {
         if (!readStorage(localStorage, STORAGE_COLOR_KEY)) {
             applyColorTheme(getEffectiveTheme());
-            syncDockState();
         }
     });
 
@@ -115,6 +122,10 @@
             };
 
             img.onload = () => {
+                if (img.naturalWidth === 0) {
+                    fail();
+                    return;
+                }
                 if (typeof img.decode === "function") {
                     img.decode().then(done, done);
                 } else {
@@ -125,130 +136,51 @@
             img.src = url;
         });
 
-    let stageEl = null;
-    let layers = [];
-    let activeLayerIndex = 0;
+    let slidesEl = null;
     let currentUrl = "";
     let localIndex = 0;
     let isLoading = false;
     let consecutiveLiveFailures = 0;
     let rotateTimer = null;
-    let paused = readStorage(localStorage, STORAGE_PAUSED_KEY) === "true";
 
-    let nextBtn = null;
-    let pauseBtn = null;
-    let themeBtn = null;
-
-    const svgIcon = (paths) => {
-        const ns = "http://www.w3.org/2000/svg";
-        const svg = document.createElementNS(ns, "svg");
-        svg.setAttribute("viewBox", "0 0 24 24");
-        svg.setAttribute("width", "16");
-        svg.setAttribute("height", "16");
-        svg.setAttribute("fill", "none");
-        svg.setAttribute("stroke", "currentColor");
-        svg.setAttribute("stroke-width", "2");
-        svg.setAttribute("stroke-linecap", "round");
-        svg.setAttribute("stroke-linejoin", "round");
-        svg.setAttribute("aria-hidden", "true");
-        for (const spec of paths) {
-            const el = document.createElementNS(ns, spec[0]);
-            for (const [k, v] of Object.entries(spec[1])) {
-                el.setAttribute(k, v);
-            }
-            svg.appendChild(el);
-        }
-        return svg;
+    const getFadeMs = () => {
+        const raw = parseFloat(
+            window.getComputedStyle(document.documentElement).getPropertyValue("--hero-fade-ms")
+        );
+        return Number.isFinite(raw) && raw > 0 ? raw : 1100;
     };
 
-    const ICONS = {
-        next: () =>
-            svgIcon([
-                ["path", { d: "M21 12a9 9 0 1 1-2.64-6.36" }],
-                ["polyline", { points: "21 3 21 9 15 9" }],
-            ]),
-        pause: () =>
-            svgIcon([
-                ["rect", { x: "6", y: "4", width: "4", height: "16", rx: "1" }],
-                ["rect", { x: "14", y: "4", width: "4", height: "16", rx: "1" }],
-            ]),
-        play: () =>
-            svgIcon([
-                ["polygon", { points: "6 4 20 12 6 20 6 4" }],
-            ]),
-        sun: () =>
-            svgIcon([
-                ["circle", { cx: "12", cy: "12", r: "4" }],
-                ["path", { d: "M12 2v2" }],
-                ["path", { d: "M12 20v2" }],
-                ["path", { d: "m4.93 4.93 1.41 1.41" }],
-                ["path", { d: "m17.66 17.66 1.41 1.41" }],
-                ["path", { d: "M2 12h2" }],
-                ["path", { d: "M20 12h2" }],
-                ["path", { d: "m6.34 17.66-1.41 1.41" }],
-                ["path", { d: "m19.07 4.93-1.41 1.41" }],
-            ]),
-        moon: () =>
-            svgIcon([
-                ["path", { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" }],
-            ]),
-        blog: () =>
-            svgIcon([
-                ["path", { d: "M3 10.5 12 3l9 7.5" }],
-                ["path", { d: "M5 9.5V20h5v-6h4v6h5V9.5" }],
-            ]),
-    };
-
-    const setButtonIcon = (btn, iconFn, label) => {
-        if (!btn) return;
-        btn.replaceChildren(iconFn());
-        btn.title = label;
-        btn.setAttribute("aria-label", label);
-    };
-
-    const syncDockState = () => {
-        if (pauseBtn) {
-            const label = paused
-                ? t("继续壁纸轮换", "Resume wallpaper rotation")
-                : t("暂停壁纸轮换", "Pause wallpaper rotation");
-            setButtonIcon(pauseBtn, paused ? ICONS.play : ICONS.pause, label);
-            pauseBtn.setAttribute("aria-pressed", String(paused));
-        }
-        if (themeBtn) {
-            const isDark = getEffectiveTheme() === "dark";
-            const label = isDark
-                ? t("切换为浅色模式", "Switch to light mode")
-                : t("切换为深色模式", "Switch to dark mode");
-            setButtonIcon(themeBtn, isDark ? ICONS.sun : ICONS.moon, label);
-        }
-        if (nextBtn) {
-            nextBtn.classList.toggle("is-spinning", isLoading);
-            nextBtn.disabled = isLoading;
-        }
-    };
-
-    const showUrl = (url, immediate) => {
-        if (!url || !layers.length) return;
+    const showWallpaper = (url, immediate) => {
+        if (!url || !slidesEl) return;
         if (url === currentUrl) return;
         currentUrl = url;
         writeStorage(sessionStorage, SESSION_WP_URL_KEY, url);
 
-        if (immediate) {
-            layers[activeLayerIndex].style.backgroundImage = cssUrl(url);
-            layers[activeLayerIndex].classList.add("is-active");
-            layers[1 - activeLayerIndex].classList.remove("is-active");
+        const existing = slidesEl.querySelector(".hero-image-current");
+        if (immediate || !existing || reduceMotionMedia.matches) {
+            if (existing) {
+                existing.style.backgroundImage = cssUrl(url);
+            } else {
+                const slide = document.createElement("div");
+                slide.className = "hero-image hero-image-current";
+                slide.style.backgroundImage = cssUrl(url);
+                slidesEl.replaceChildren(slide);
+            }
             return;
         }
 
-        const nextLayerIdx = 1 - activeLayerIndex;
-        const incoming = layers[nextLayerIdx];
-        const outgoing = layers[activeLayerIndex];
-        incoming.style.backgroundImage = cssUrl(url);
-        // Force style flush so opacity transition always runs cleanly
-        void incoming.offsetWidth;
-        incoming.classList.add("is-active");
-        outgoing.classList.remove("is-active");
-        activeLayerIndex = nextLayerIdx;
+        const nextSlide = document.createElement("div");
+        nextSlide.className = "hero-image hero-image-current is-crossfading";
+        nextSlide.style.backgroundImage = cssUrl(url);
+
+        existing.classList.remove("hero-image-current", "is-crossfading");
+        existing.classList.add("hero-image-outgoing");
+        slidesEl.appendChild(nextSlide);
+
+        window.setTimeout(() => {
+            if (existing.parentNode) existing.remove();
+            nextSlide.classList.remove("is-crossfading");
+        }, getFadeMs() + 60);
     };
 
     const pickNextLocalUrl = () => {
@@ -261,10 +193,16 @@
     const buildLiveWallpaperUrl = () =>
         `${LIVE_WALLPAPER_API}?t=${Date.now()}&r=${Math.random().toString(36).slice(2, 8)}`;
 
+    const syncWpButton = () => {
+        if (!wpNextBtn) return;
+        wpNextBtn.classList.toggle("is-spinning", isLoading);
+        wpNextBtn.disabled = isLoading;
+    };
+
     const advanceWallpaper = async (preferLive = true) => {
-        if (isLoading || !layers.length) return;
+        if (isLoading || !slidesEl) return;
         isLoading = true;
-        syncDockState();
+        syncWpButton();
 
         try {
             const shouldTryLive =
@@ -275,7 +213,7 @@
                     const liveUrl = buildLiveWallpaperUrl();
                     await preloadImage(liveUrl);
                     consecutiveLiveFailures = 0;
-                    showUrl(liveUrl, false);
+                    showWallpaper(liveUrl, false);
                     return;
                 } catch {
                     consecutiveLiveFailures += 1;
@@ -287,13 +225,13 @@
                 try {
                     await preloadImage(fallbackUrl);
                 } catch {
-                    /* apply even if decode failed */
+                    /* apply local wallpaper even if decode rejected */
                 }
-                showUrl(fallbackUrl, false);
+                showWallpaper(fallbackUrl, false);
             }
         } finally {
             isLoading = false;
-            syncDockState();
+            syncWpButton();
         }
     };
 
@@ -306,145 +244,114 @@
 
     const startRotation = () => {
         stopRotation();
-        if (paused || document.hidden || reduceMotionMedia.matches) return;
+        if (document.hidden || reduceMotionMedia.matches) return;
         rotateTimer = window.setInterval(() => {
-            if (!document.hidden && !paused) {
+            if (!document.hidden) {
                 void advanceWallpaper(true);
             }
         }, ROTATE_INTERVAL_MS);
     };
 
-    const mountWallpaperAndDock = () => {
-        if (!document.body || stageEl) return;
+    const initLocaleDropdown = () => {
+        const dropdown = document.getElementById("kc-locale");
+        const trigger = document.getElementById("kc-current-locale-link");
+        if (!dropdown || !trigger) return;
 
-        // Re-apply color theme now that body exists (ensures account data-page-id sync)
-        applyColorTheme(getEffectiveTheme());
+        const setOpen = (open) => {
+            dropdown.classList.toggle("is-open", open);
+            trigger.setAttribute("aria-expanded", String(open));
+        };
 
-        // Create background stage
-        stageEl = document.createElement("div");
-        stageEl.className = "jayson-wallpaper-stage";
-        stageEl.setAttribute("aria-hidden", "true");
+        trigger.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(!dropdown.classList.contains("is-open"));
+        });
 
-        const layerA = document.createElement("div");
-        layerA.className = "jayson-wallpaper-layer is-active";
-        const layerB = document.createElement("div");
-        layerB.className = "jayson-wallpaper-layer";
-        const scrim = document.createElement("div");
-        scrim.className = "jayson-wallpaper-scrim";
+        document.addEventListener("click", (event) => {
+            if (!dropdown.contains(event.target)) setOpen(false);
+        });
 
-        stageEl.append(layerA, layerB, scrim);
-        document.body.prepend(stageEl);
-        layers = [layerA, layerB];
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && dropdown.classList.contains("is-open")) {
+                setOpen(false);
+                trigger.focus();
+            }
+        });
+    };
 
-        // Pick immediate initial wallpaper (seamless across Login -> Register -> Account)
-        const storedIndex = Number(readStorage(sessionStorage, SESSION_WP_INDEX_KEY));
-        if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < localUrls.length) {
-            localIndex = storedIndex;
-        } else if (localUrls.length > 0) {
-            localIndex = Math.floor(Math.random() * localUrls.length);
-            writeStorage(sessionStorage, SESSION_WP_INDEX_KEY, String(localIndex));
+    const init = () => {
+        themeBtn = document.getElementById("jayson-theme-toggle");
+        wpNextBtn = document.getElementById("jayson-wp-next");
+        slidesEl = document.getElementById("jayson-hero-slides");
+
+        if (themeBtn) {
+            themeBtn.addEventListener("click", () => {
+                const nextTheme = getEffectiveTheme() === "dark" ? "light" : "dark";
+                writeStorage(localStorage, STORAGE_COLOR_KEY, nextTheme);
+                applyColorTheme(nextTheme);
+            });
+            syncThemeButton();
         }
 
-        const fallbackInitial = localUrls[localIndex] || "";
-        const savedUrl = readStorage(sessionStorage, SESSION_WP_URL_KEY);
-        const validSavedUrl =
-            savedUrl &&
-            (savedUrl.startsWith("https://") || savedUrl.startsWith(window.location.origin) || savedUrl.startsWith("/"))
-                ? savedUrl
-                : "";
-
-        if (validSavedUrl) {
-            // Paint local fallback behind saved URL so there is zero blank flash
-            if (fallbackInitial) {
-                stageEl.style.backgroundImage = cssUrl(fallbackInitial);
-            }
-            showUrl(validSavedUrl, true);
-        } else if (fallbackInitial) {
-            showUrl(fallbackInitial, true);
-            // Upgrade smoothly to a live blog wallpaper right after initial paint
-            if (!reduceMotionMedia.matches) {
-                window.setTimeout(() => {
-                    if (!paused && !document.hidden) {
-                        void advanceWallpaper(true);
-                    }
-                }, 450);
-            }
+        if (wpNextBtn) {
+            wpNextBtn.addEventListener("click", () => {
+                void advanceWallpaper(true);
+                startRotation();
+            });
         }
 
-        // Create floating glass corner controls matching blog.fjayson.com
-        const dock = document.createElement("div");
-        dock.className = "jayson-corner-dock";
-        dock.setAttribute("role", "toolbar");
-        dock.setAttribute("aria-label", t("页面外观控制", "Appearance controls"));
+        initLocaleDropdown();
 
-        nextBtn = document.createElement("button");
-        nextBtn.type = "button";
-        nextBtn.className = "jayson-dock-btn";
-        setButtonIcon(nextBtn, ICONS.next, t("切换下一张壁纸", "Next wallpaper"));
-        nextBtn.addEventListener("click", () => {
-            void advanceWallpaper(true);
-            startRotation();
-        });
+        if (slidesEl) {
+            const storedIndex = Number(readStorage(sessionStorage, SESSION_WP_INDEX_KEY));
+            if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < localUrls.length) {
+                localIndex = storedIndex;
+            } else if (localUrls.length > 0) {
+                localIndex = Math.floor(Math.random() * localUrls.length);
+                writeStorage(sessionStorage, SESSION_WP_INDEX_KEY, String(localIndex));
+            }
 
-        pauseBtn = document.createElement("button");
-        pauseBtn.type = "button";
-        pauseBtn.className = "jayson-dock-btn";
-        pauseBtn.addEventListener("click", () => {
-            paused = !paused;
-            writeStorage(localStorage, STORAGE_PAUSED_KEY, String(paused));
-            if (paused) stopRotation();
-            else startRotation();
-            syncDockState();
-        });
+            const fallbackInitial = localUrls[localIndex] || slidesEl.dataset.fallback || "";
+            const savedUrl = readStorage(sessionStorage, SESSION_WP_URL_KEY);
+            const validSavedUrl =
+                savedUrl &&
+                (savedUrl.startsWith("https://") ||
+                    savedUrl.startsWith(window.location.origin) ||
+                    savedUrl.startsWith("/"))
+                    ? savedUrl
+                    : "";
 
-        themeBtn = document.createElement("button");
-        themeBtn.type = "button";
-        themeBtn.className = "jayson-dock-btn";
-        themeBtn.addEventListener("click", () => {
-            const nextTheme = getEffectiveTheme() === "dark" ? "light" : "dark";
-            writeStorage(localStorage, STORAGE_COLOR_KEY, nextTheme);
-            applyColorTheme(nextTheme);
-            syncDockState();
-        });
-
-        const blogLink = document.createElement("a");
-        blogLink.href = BLOG_HOME_URL;
-        blogLink.className = "jayson-dock-btn";
-        blogLink.rel = "noopener";
-        setButtonIcon(blogLink, ICONS.blog, t("返回 Jayson's Blog", "Back to Jayson's Blog"));
-
-        dock.append(nextBtn, pauseBtn, themeBtn, blogLink);
-        document.body.appendChild(dock);
-        syncDockState();
-
-        // Guard PatternFly's dark-mode class if user explicitly chose a theme
-        if (document.body.getAttribute("data-page-id") === "account") {
-            const observer = new MutationObserver(() => {
-                const saved = readStorage(localStorage, STORAGE_COLOR_KEY);
-                if (saved === "dark" || saved === "light") {
-                    const wantDark = saved === "dark";
-                    if (document.documentElement.classList.contains("pf-v5-theme-dark") !== wantDark) {
-                        document.documentElement.classList.toggle("pf-v5-theme-dark", wantDark);
-                    }
+            if (validSavedUrl) {
+                if (fallbackInitial) {
+                    slidesEl.style.backgroundImage = cssUrl(fallbackInitial);
+                    slidesEl.style.backgroundPosition = "center 35%";
+                    slidesEl.style.backgroundSize = "cover";
                 }
+                showWallpaper(validSavedUrl, true);
+            } else if (fallbackInitial) {
+                showWallpaper(fallbackInitial, true);
+                if (!reduceMotionMedia.matches) {
+                    window.setTimeout(() => {
+                        if (!document.hidden) {
+                            void advanceWallpaper(true);
+                        }
+                    }, 500);
+                }
+            }
+
+            document.addEventListener("visibilitychange", () => {
+                if (document.hidden) stopRotation();
+                else startRotation();
             });
-            observer.observe(document.documentElement, {
-                attributes: true,
-                attributeFilter: ["class"],
-            });
+
+            startRotation();
         }
-
-        document.addEventListener("visibilitychange", () => {
-            if (document.hidden) stopRotation();
-            else startRotation();
-        });
-
-        startRotation();
     };
 
     if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", mountWallpaperAndDock, { once: true });
+        document.addEventListener("DOMContentLoaded", init, { once: true });
     } else {
-        mountWallpaperAndDock();
+        init();
     }
 })();

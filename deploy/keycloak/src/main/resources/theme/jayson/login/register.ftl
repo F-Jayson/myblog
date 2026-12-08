@@ -8,9 +8,23 @@
 <#macro input field label type autocomplete maxlength>
     <div class="registration-field">
         <label for="${field}">${msg(label)}</label>
-        <input id="${field}" name="${field}" class="form-control" type="${type}" autocomplete="${autocomplete}"
-               maxlength="${maxlength}" required <#if type != 'password'>value="${(register.formData[field])!''}"</#if>
-               <#if messagesPerField.existsError(field)>aria-invalid="true" aria-describedby="error-${field}"</#if>>
+        <#if type == "password">
+            <div class="pf-c-input-group">
+                <input id="${field}" name="${field}" class="pf-c-form-control" type="password" autocomplete="${autocomplete}"
+                       maxlength="${maxlength}" required
+                       <#if messagesPerField.existsError(field)>aria-invalid="true" aria-describedby="error-${field}"</#if>>
+                <button class="pf-c-button pf-m-control" type="button" aria-label="${msg('showPassword')}"
+                        aria-controls="${field}" data-password-toggle
+                        data-icon-show="fa fa-eye" data-icon-hide="fa fa-eye-slash"
+                        data-label-show="${msg('showPassword')}" data-label-hide="${msg('hidePassword')}">
+                    <i class="fa fa-eye" aria-hidden="true"></i>
+                </button>
+            </div>
+        <#else>
+            <input id="${field}" name="${field}" class="form-control" type="${type}" autocomplete="${autocomplete}"
+                   maxlength="${maxlength}" required value="${(register.formData[field])!''}"
+                   <#if messagesPerField.existsError(field)>aria-invalid="true" aria-describedby="error-${field}"</#if>>
+        </#if>
         <@fieldError field=field/>
     </div>
 </#macro>
@@ -27,9 +41,15 @@
                 <fieldset id="registration-avatars" class="registration-avatars" hidden data-endpoint="${registrationAvatarEndpoint}"
                           data-preset-label="${msg('jaysonAvatarPreset')}" data-invalid-file="${msg('jaysonAvatarFileInvalid')}"
                           data-upload-failed="${msg('jaysonAvatarUploadFailed')}" data-uploading="${msg('jaysonAvatarUploading')}">
-                    <legend>${msg("jaysonAvatar")}</legend>
+                    <legend class="sr-only">${msg("jaysonAvatar")}</legend>
+                    <div class="registration-avatars-title" aria-hidden="true">
+                        <span>${msg("jaysonAvatar")}</span>
+                    </div>
                     <div class="registration-avatar-controls">
                         <div class="registration-avatar-preview">
+                            <span class="registration-avatar-placeholder" aria-hidden="true">
+                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>
+                            </span>
                             <img id="registration-avatar-preview" alt="${msg('jaysonAvatarPreview')}" <#if registrationAvatarPreview??>src="${registrationAvatarPreview}"<#else>hidden</#if>>
                         </div>
                         <div class="registration-avatar-actions">
@@ -86,6 +106,7 @@
             <button class="btn btn-primary btn-block" type="submit" <#if !registrationCaptchaId??>disabled</#if>>${msg("doRegister")}</button>
             <a class="registration-back" href="${url.loginUrl}">${msg("backToLogin")}</a>
         </form>
+        <script type="module" src="${url.resourcesPath}/js/passwordVisibility.js"></script>
         <script type="module" src="${url.resourcesPath}/js/registration.js"></script>
         <#if registrationAvatarEndpoint??><script type="module" src="${url.resourcesPath}/js/registration-avatar.js"></script></#if>
     </#if>
