@@ -96,11 +96,9 @@
         const root = document.documentElement;
         const isDark = mode === "dark";
         root.classList.toggle("dark", isDark);
-        root.classList.toggle("jayson-theme-dark", isDark);
-        root.classList.toggle("jayson-theme-light", !isDark);
-        root.setAttribute("data-jayson-theme", isDark ? "dark" : "light");
+        root.classList.toggle("pf-v5-theme-dark", isDark);
         const meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) meta.setAttribute("content", isDark ? "#141821" : "#eef1f8");
+        if (meta) meta.setAttribute("content", isDark ? "#080f0c" : "#e9f1ed");
         syncThemeButton();
     };
 
@@ -423,21 +421,19 @@
         const closeBtn = document.getElementById("jayson-mobile-close");
         if (!overlay || !openBtn) return;
 
-        const setOpen = (open) => {
-            overlay.hidden = !open;
-            document.body.classList.toggle("jayson-drawer-open", open);
-            openBtn.setAttribute("aria-expanded", String(open));
-            if (open && closeBtn) closeBtn.focus();
-        };
-
-        setOpen(false);
-        openBtn.addEventListener("click", () => setOpen(true));
-        if (closeBtn) closeBtn.addEventListener("click", () => setOpen(false));
-        overlay.addEventListener("click", (event) => {
-            if (event.target === overlay) setOpen(false);
+        openBtn.addEventListener("click", () => {
+            overlay.showModal();
+            document.body.classList.add("jayson-drawer-open");
+            openBtn.setAttribute("aria-expanded", "true");
         });
-        document.addEventListener("keydown", (event) => {
-            if (event.key === "Escape" && !overlay.hidden) setOpen(false);
+        closeBtn?.addEventListener("click", () => overlay.close());
+        overlay.addEventListener("click", (event) => {
+            if (event.target === overlay) overlay.close();
+        });
+        overlay.addEventListener("close", () => {
+            document.body.classList.remove("jayson-drawer-open");
+            openBtn.setAttribute("aria-expanded", "false");
+            openBtn.focus();
         });
     };
 
@@ -478,7 +474,7 @@
         };
 
         setCollapsed("left", readStorage(localStorage, SIDEBAR_LEFT_KEY) === "closed", false);
-        setCollapsed("right", readStorage(localStorage, SIDEBAR_RIGHT_KEY) === "closed", false);
+        if (rightBtn) setCollapsed("right", readStorage(localStorage, SIDEBAR_RIGHT_KEY) === "closed", false);
 
         if (leftBtn) {
             leftBtn.addEventListener("click", () => {

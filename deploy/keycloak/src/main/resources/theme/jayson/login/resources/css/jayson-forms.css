@@ -1,4 +1,150 @@
-﻿/* ==========================================================================
+.auth-card {
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    backdrop-filter: blur(14px) saturate(130%);
+    box-shadow: var(--card-shadow);
+    color: var(--deep-text);
+}
+
+.auth-card-header {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    max-width: 28rem;
+    margin: 0 auto 1.4rem;
+}
+
+#kc-page-title {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.58rem;
+    margin: 0;
+    padding-left: 1rem;
+    color: var(--deep-text);
+    font-size: clamp(1.3rem, 2.4vw, 1.6rem);
+    line-height: 1.3;
+    font-weight: 760;
+    letter-spacing: -0.01em;
+    text-align: left;
+}
+
+#kc-page-title::before {
+    content: "";
+    position: absolute;
+    top: 0.15em;
+    bottom: 0.15em;
+    left: 0;
+    width: 0.25rem;
+    border-radius: 0.2rem;
+    background: var(--primary);
+}
+
+.auth-required-note {
+    margin: 0.5rem 0 0;
+    color: var(--faint-text);
+    font-size: 0.78rem;
+}
+
+.auth-required-note .required,
+.required {
+    color: var(--error);
+    font-weight: 700;
+}
+
+.auth-attempted-user {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-top: 0.85rem;
+    padding: 0.55rem 0.75rem;
+    border: 1px solid var(--line);
+    border-radius: 0.65rem;
+    background: var(--btn-bg);
+    font-size: 0.86rem;
+}
+
+#kc-attempted-username {
+    overflow: hidden;
+    color: var(--deep-text);
+    font-weight: 700;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#reset-login {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex-shrink: 0;
+    color: var(--primary);
+    font-size: 0.8rem;
+    font-weight: 650;
+}
+
+/* Centered form area */
+.auth-form {
+    max-width: 28rem;
+    margin: 0 auto;
+}
+
+/* Alerts */
+.jayson-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    max-width: 28rem;
+    margin: 0 auto 1.15rem;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid var(--line);
+    border-radius: 0.72rem;
+    background: var(--btn-bg);
+    color: var(--deep-text);
+    font-size: 0.86rem;
+    line-height: 1.5;
+}
+
+.jayson-alert-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    margin-top: 0.1rem;
+}
+
+.jayson-alert-text {
+    min-width: 0;
+    flex: 1;
+    overflow-wrap: anywhere;
+}
+
+.jayson-alert.is-error {
+    border-color: color-mix(in srgb, var(--error) 32%, transparent);
+    background: color-mix(in srgb, var(--error) 11%, transparent);
+    color: var(--error);
+}
+
+.jayson-alert.is-warning {
+    border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+    background: color-mix(in srgb, var(--warning) 12%, transparent);
+    color: var(--warning);
+}
+
+.jayson-alert.is-success {
+    border-color: color-mix(in srgb, var(--success) 32%, transparent);
+    background: color-mix(in srgb, var(--success) 12%, transparent);
+    color: var(--success);
+}
+
+.jayson-alert.is-info {
+    border-color: color-mix(in srgb, var(--primary) 32%, transparent);
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    color: var(--deep-text);
+}
+
+.jayson-alert.is-info .jayson-alert-icon {
+    color: var(--primary);
+}
+
+/* ==========================================================================
    Form Controls (Covers ALL Keycloak login / reset / update / OTP templates)
    ========================================================================== */
 

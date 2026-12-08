@@ -50,9 +50,9 @@ export function UnifiedLoginPage() {
 	const message = callbackError ? Object.hasOwn(callbackErrors, callbackError)
 		? callbackErrors[callbackError as keyof typeof callbackErrors] : callbackErrors.verification : error;
 
-	return <main className="auth-oidc-page">
-		<section className="auth-dialog" aria-labelledby="oidc-title">
-			<header className="auth-dialog-heading"><h2 id="oidc-title">统一账号登录</h2></header>
+	return <section className="card content-card auth-oidc-page" aria-labelledby="oidc-title">
+		<div className="page-heading"><h2 id="oidc-title">统一账号登录</h2></div>
+		<div className="auth-oidc-content">
 			{pending ? <>
 				<p className="auth-lead">首次登录博客时，可以绑定原来的账号，继续使用已有评论、网盘和知识库。</p>
 				{binding ? <form className="auth-form" onSubmit={bind}>
@@ -68,6 +68,6 @@ export function UnifiedLoginPage() {
 			{busy ? <p className="auth-lead" role="status">正在登录…</p> : null}
 			{message ? <p className="auth-error" role="alert">{message}</p> : null}
 			<footer className="auth-dialog-footer"><Link to={pending?.returnTo || "/"}>返回博客</Link></footer>
-		</section>
-	</main>;
+		</div>
+	</section>;
 }

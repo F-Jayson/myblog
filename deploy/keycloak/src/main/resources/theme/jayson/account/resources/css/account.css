@@ -1,93 +1,60 @@
-/* ==========================================================================
-   Jayson Account Console (auth.fjayson.com/realms/.../account)
-   Unified with Jayson's Blog (Firefly) & Login Theme
-   ========================================================================== */
-
-:root {
-    --hue: 240;
-    --page-bg: #eef1f8;
-    --card-bg: rgb(255 255 255 / 0.88);
-    --card-bg-solid: #ffffff;
-    --subcard-bg: #f6f8fd;
-    --btn-bg: #e8effa;
-    --btn-hover: #d8e5f8;
-    --primary: #5290e8;
-    --primary-strong: #3772d4;
-    --primary-strong-hover: #2961c2;
-    --primary-text: #ffffff;
-    --deep-text: #1b2434;
-    --muted-text: rgb(0 0 0 / 0.60);
-    --faint-text: rgb(0 0 0 / 0.50);
-    --line: rgb(0 0 0 / 0.09);
-    --line-strong: rgb(0 0 0 / 0.16);
-    --shadow: 0 8px 28px rgb(0 0 0 / 0.05);
-    --card-shadow: 0 14px 40px rgb(16 32 62 / 0.09), 0 2px 8px rgb(16 32 62 / 0.04);
-    --radius: 1rem;
-    --hero-fade-ms: 1100ms;
-    --ease: cubic-bezier(0.4, 0, 0.2, 1);
+/* PatternFly styles for the native controls hosted inside the blog layout. */
+body[data-page-id="account"] {
+    --subcard-bg: color-mix(in srgb, var(--card-bg-solid) 75%, var(--btn-bg));
 }
 
-:root.dark,
-:root.jayson-theme-dark,
-:root.pf-v5-theme-dark {
-    color-scheme: dark;
-    --page-bg: #121722;
-    --card-bg: rgb(29 34 45 / 0.90);
-    --card-bg-solid: #202532;
-    --subcard-bg: #191f2b;
-    --btn-bg: #2c3547;
-    --btn-hover: #364158;
-    --primary: #7ab1ff;
-    --primary-strong: #6fa7f7;
-    --primary-strong-hover: #89b9fb;
-    --primary-text: #0d182b;
-    --deep-text: rgb(255 255 255 / 0.92);
-    --muted-text: rgb(255 255 255 / 0.68);
-    --faint-text: rgb(255 255 255 / 0.56);
-    --line: rgb(255 255 255 / 0.11);
-    --line-strong: rgb(255 255 255 / 0.20);
-    --shadow: 0 12px 32px rgb(0 0 0 / 0.28);
-    --card-shadow: 0 20px 52px rgb(0 0 0 / 0.40);
+#app { min-width: 0; }
+
+.keycloak__loading-container {
+    display: grid;
+    place-items: center;
+    min-height: 9rem;
+    color: var(--muted-text);
 }
 
-@supports (color: oklch(0% 0 0)) {
-    :root {
-        --page-bg: oklch(0.95 0.01 var(--hue));
-        --primary: oklch(0.70 0.14 var(--hue));
-        --primary-strong: oklch(0.58 0.16 var(--hue));
-        --primary-strong-hover: oklch(0.51 0.17 var(--hue));
-        --btn-bg: oklch(0.95 0.025 var(--hue));
-        --btn-hover: oklch(0.90 0.05 var(--hue));
-        --deep-text: oklch(0.25 0.02 var(--hue));
-    }
-    :root.dark,
-    :root.jayson-theme-dark,
-    :root.pf-v5-theme-dark {
-        --page-bg: oklch(0.16 0.014 var(--hue));
-        --card-bg: oklch(0.23 0.015 var(--hue) / 0.92);
-        --card-bg-solid: oklch(0.23 0.015 var(--hue));
-        --subcard-bg: oklch(0.19 0.015 var(--hue));
-        --primary: oklch(0.75 0.13 var(--hue));
-        --primary-strong: oklch(0.72 0.14 var(--hue));
-        --primary-strong-hover: oklch(0.78 0.13 var(--hue));
-        --btn-bg: oklch(0.31 0.030 var(--hue));
-        --btn-hover: oklch(0.37 0.038 var(--hue));
-    }
-}
-
-html,
-body {
-    min-height: 100dvh;
-    background-color: var(--page-bg);
-    color: var(--deep-text);
-    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-}
-
-body {
+body[data-page-id="account"] .pf-v5-c-page {
+    --pf-v5-c-page--BackgroundColor: transparent;
+    --pf-v5-c-page__sidebar--Width: 13rem;
+    --pf-v5-c-page--inset: clamp(1rem, 2.5vw, 1.5rem);
+    --pf-v5-c-page--xl--inset: clamp(1rem, 2.5vw, 1.5rem);
     position: relative;
-    isolation: isolate;
-    margin: 0;
-    overflow-x: clip;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    gap: 1rem;
+    background: transparent;
+}
+
+body[data-page-id="account"] :is(.pf-v5-c-masthead, .pf-v5-c-page__sidebar, .pf-v5-c-page__main) {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--card-bg);
+    box-shadow: var(--shadow);
+    color: var(--deep-text);
+}
+
+body[data-page-id="account"] .pf-v5-c-masthead {
+    --pf-v5-c-masthead--BackgroundColor: transparent;
+    --pf-v5-c-masthead--c-toolbar--BackgroundColor: transparent;
+    min-height: 3.5rem;
+}
+
+body[data-page-id="account"] .pf-v5-c-masthead__content {
+    min-width: 0;
+    margin-inline-start: auto;
+}
+
+body[data-page-id="account"] .pf-v5-c-masthead__brand { display: none; }
+
+body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-toolbar {
+    --pf-v5-c-toolbar--PaddingTop: 0;
+    --pf-v5-c-toolbar--PaddingBottom: 0;
+    background: transparent;
+}
+
+body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle {
+    max-width: min(16rem, 54vw);
+    border-radius: .65rem;
 }
 
 /* Override PatternFly v5 global design tokens everywhere (including portaled menus, modals & toasts) */
@@ -117,347 +84,10 @@ body :is(.pf-v5-c-page, .pf-v5-c-masthead, .pf-m-dark, .pf-m-light, .pf-v5-c-bac
 }
 
 :root.dark,
-:root.jayson-theme-dark,
 :root.pf-v5-theme-dark {
     --pf-v5-global--link--Color: var(--primary);
     --pf-v5-global--link--Color--hover: var(--primary-strong-hover);
     --pf-v5-global--link--Color--visited: var(--primary);
-}
-
-/* ==========================================================================
-   Firefly / Blog Top Hero Banner + 4-Layer Animated SVG Waves
-   ========================================================================== */
-
-.jayson-account-hero {
-    position: absolute;
-    top: 0;
-    right: 0;
-    left: 0;
-    z-index: 0;
-    height: min(32vh, 18.5rem);
-    min-height: 13.5rem;
-    overflow: hidden;
-    pointer-events: none;
-    background: #152030;
-}
-
-.jayson-account-hero .hero-slides {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-}
-
-.jayson-account-hero .hero-image {
-    position: absolute;
-    inset: 0;
-    background-position: center 35%;
-    background-size: cover;
-    background-repeat: no-repeat;
-}
-
-.jayson-account-hero .hero-image-outgoing {
-    z-index: 1;
-    animation: jayson-acct-fade-out var(--hero-fade-ms) ease both;
-}
-
-.jayson-account-hero .hero-image-current.is-crossfading {
-    z-index: 2;
-    animation: jayson-acct-fade-in var(--hero-fade-ms) ease both;
-}
-
-@keyframes jayson-acct-fade-in {
-    from { opacity: 0; }
-    to { opacity: 1; }
-}
-
-@keyframes jayson-acct-fade-out {
-    from { opacity: 1; }
-    to { opacity: 0; }
-}
-
-.jayson-account-hero .hero-scrim {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    background: linear-gradient(to bottom, rgb(0 0 0 / 0.22), rgb(0 0 0 / 0.16) 45%, rgb(0 0 0 / 0.30) 78%, var(--page-bg) 100%);
-}
-
-:root.dark .jayson-account-hero .hero-scrim,
-:root.jayson-theme-dark .jayson-account-hero .hero-scrim,
-:root.pf-v5-theme-dark .jayson-account-hero .hero-scrim {
-    background: linear-gradient(to bottom, rgb(0 0 0 / 0.38), rgb(0 0 0 / 0.28) 45%, rgb(0 0 0 / 0.48) 78%, var(--page-bg) 100%);
-}
-
-.jayson-account-hero .hero-waves {
-    position: absolute;
-    right: 0;
-    bottom: -1px;
-    left: 0;
-    z-index: 3;
-    height: 10vh;
-    min-height: 3rem;
-    max-height: 5rem;
-    overflow: hidden;
-    color: var(--page-bg);
-}
-
-.jayson-account-hero .hero-waves svg {
-    display: block;
-    width: 100%;
-    height: 100%;
-}
-
-.jayson-account-hero .hero-waves path,
-.jayson-account-hero .hero-waves use {
-    fill: currentColor;
-}
-
-.jayson-account-hero .wave-layer {
-    transform-box: fill-box;
-    transform-origin: center;
-    animation: jayson-acct-wave 25s cubic-bezier(0.5, 0.5, 0.45, 0.5) infinite;
-}
-
-.jayson-account-hero .wave-layer-one { opacity: 0.25; animation-duration: 7s; animation-delay: -2s; }
-.jayson-account-hero .wave-layer-two { opacity: 0.50; animation-duration: 10s; animation-delay: -3s; }
-.jayson-account-hero .wave-layer-three { opacity: 0.68; animation-duration: 13s; animation-delay: -4s; }
-.jayson-account-hero .wave-layer-four { opacity: 0.88; animation-duration: 20s; animation-delay: -5s; }
-
-@keyframes jayson-acct-wave {
-    from { transform: translate3d(-90px, 0, 0); }
-    to { transform: translate3d(85px, 0, 0); }
-}
-
-#app {
-    position: relative;
-    z-index: 1;
-}
-
-/* ==========================================================================
-   Account Console Loading Screen (Clean Blog Glass Card)
-   ========================================================================== */
-
-.keycloak__loading-container {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 1rem;
-    min-height: 100dvh;
-    padding: 2rem 1rem;
-    background: transparent !important;
-    color: var(--deep-text);
-}
-
-.keycloak__loading-container::before {
-    content: "";
-    display: none;
-}
-
-.keycloak__loading-container > * {
-    position: relative;
-    z-index: 2;
-}
-
-main.container:has(.keycloak__loading-container) {
-    display: grid;
-    place-items: center;
-    min-height: 100dvh;
-    padding: 1.5rem;
-}
-
-main.container:has(.keycloak__loading-container) .keycloak__loading-container {
-    min-height: auto;
-    width: min(92vw, 24rem);
-    padding: 2.25rem 2rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--card-bg) !important;
-    -webkit-backdrop-filter: blur(14px) saturate(135%);
-    backdrop-filter: blur(14px) saturate(135%);
-    box-shadow: var(--card-shadow);
-    text-align: center;
-}
-
-.pf-v5-c-spinner {
-    --pf-v5-c-spinner--Color: var(--primary);
-}
-
-#loading-text {
-    margin: 0;
-    color: var(--deep-text);
-    font-size: 0.96rem;
-    font-weight: 650;
-}
-
-/* ==========================================================================
-   Page Shell, Masthead (Blog Navbar), Sidebar & Main Card
-   ========================================================================== */
-
-body[data-page-id="account"] .pf-v5-c-page {
-    --pf-v5-c-page--BackgroundColor: transparent;
-    --pf-v5-c-page__sidebar--Width: 16rem;
-    --pf-v5-c-page--inset: clamp(1rem, 3vw, 1.85rem);
-    --pf-v5-c-page--xl--inset: clamp(1rem, 3vw, 1.85rem);
-    width: min(92vw, 84rem);
-    height: auto;
-    min-height: 100dvh;
-    margin: 0 auto;
-    padding: 0 0 3rem;
-    gap: 1.25rem;
-    background: transparent;
-}
-
-body[data-page-id="account"] :is(.pf-v5-c-page__sidebar, .pf-v5-c-page__main) {
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--card-bg);
-    -webkit-backdrop-filter: blur(14px) saturate(130%);
-    backdrop-filter: blur(14px) saturate(130%);
-    box-shadow: var(--card-shadow);
-    color: var(--deep-text);
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead {
-    --pf-v5-c-masthead--BackgroundColor: transparent;
-    --pf-v5-c-masthead--c-toolbar--BackgroundColor: transparent;
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    position: sticky;
-    top: 0;
-    z-index: 40;
-    min-height: 4.5rem;
-    padding-inline: clamp(0.75rem, 2vw, 1.25rem);
-    border: 1px solid rgb(255 255 255 / 0.24);
-    border-top: 0;
-    border-radius: 0 0 0.75rem 0.75rem;
-    background: color-mix(in srgb, var(--card-bg) 72%, transparent);
-    -webkit-backdrop-filter: blur(10px) saturate(135%);
-    backdrop-filter: blur(10px) saturate(135%);
-    box-shadow: var(--shadow);
-    color: var(--deep-text);
-}
-
-:root.dark body[data-page-id="account"] .pf-v5-c-masthead,
-:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-masthead,
-:root.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-masthead {
-    border-color: rgb(255 255 255 / 0.12);
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead__content {
-    min-width: 0;
-    min-height: 0;
-    margin: 0 0 0 auto;
-    padding: 0;
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-toolbar {
-    --pf-v5-c-toolbar--PaddingTop: 0;
-    --pf-v5-c-toolbar--PaddingBottom: 0;
-    background: transparent;
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead__toggle {
-    margin: 0;
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead__brand {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.58rem;
-    color: var(--deep-text);
-    text-decoration: none;
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead__brand img {
-    width: 1.9rem;
-    height: 1.9rem;
-    object-fit: contain;
-}
-
-:root.dark body[data-page-id="account"] .pf-v5-c-masthead__brand img,
-:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-masthead__brand img,
-:root.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-masthead__brand img {
-    content: url(../images/site-dark.png?v=logo-2);
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead__brand::after {
-    content: "Jayson Account Center" / "";
-    font-weight: 750;
-    white-space: nowrap;
-}
-
-body[data-page-id="account"]:lang(zh) .pf-v5-c-masthead__brand::after {
-    content: "Jayson 账号中心" / "";
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-button {
-    color: var(--deep-text);
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle {
-    --pf-v5-c-menu-toggle--Color: var(--deep-text);
-    --pf-v5-c-menu-toggle--BackgroundColor: var(--btn-bg);
-    --pf-v5-c-menu-toggle--hover--BackgroundColor: var(--btn-hover);
-    --pf-v5-c-menu-toggle--before--BorderTopColor: var(--line);
-    --pf-v5-c-menu-toggle--before--BorderRightColor: var(--line);
-    --pf-v5-c-menu-toggle--before--BorderBottomColor: var(--line);
-    --pf-v5-c-menu-toggle--before--BorderLeftColor: var(--line);
-    border-radius: 0.65rem;
-}
-
-body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle__text {
-    max-width: min(24vw, 14rem);
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-/* Integrated Navbar Controls (Theme + Wallpaper + Back to Blog) */
-.jayson-acct-controls {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    margin-inline-start: 0.35rem;
-}
-
-.jayson-acct-btn {
-    display: inline-grid;
-    place-items: center;
-    width: 2.45rem;
-    height: 2.45rem;
-    padding: 0;
-    border: 0;
-    border-radius: 0.62rem;
-    background: transparent;
-    color: var(--muted-text);
-    text-decoration: none;
-    cursor: pointer;
-}
-
-.jayson-acct-btn:hover {
-    background: var(--btn-bg);
-    color: var(--primary-strong);
-}
-
-:root.dark .jayson-acct-btn:hover,
-:root.jayson-theme-dark .jayson-acct-btn:hover,
-:root.pf-v5-theme-dark .jayson-acct-btn:hover {
-    color: var(--primary);
-}
-
-.jayson-acct-btn:active {
-    transform: scale(0.94);
-}
-
-.jayson-acct-btn.is-spinning svg {
-    animation: jayson-acct-spin 0.85s linear infinite;
-}
-
-@keyframes jayson-acct-spin {
-    to {
-        transform: rotate(360deg);
-    }
 }
 
 /* Sidebar Navigation */
@@ -465,7 +95,16 @@ body[data-page-id="account"] .pf-v5-c-page__sidebar {
     position: relative;
     z-index: 20;
     align-self: start;
-    margin-top: 1.4rem;
+}
+
+body[data-page-id="account"] .pf-v5-c-page:has(.pf-v5-c-page__sidebar.pf-m-collapsed) {
+    column-gap: 0;
+}
+
+body[data-page-id="account"] .pf-v5-c-page__sidebar.pf-m-collapsed {
+    visibility: hidden;
+    border: 0;
+    box-shadow: none;
 }
 
 body[data-page-id="account"] .pf-v5-c-page__sidebar-body {
@@ -482,7 +121,6 @@ body[data-page-id="account"] .pf-v5-c-nav {
 }
 
 :root.dark body[data-page-id="account"] .pf-v5-c-nav,
-:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-nav,
 :root.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-nav {
     --pf-v5-c-nav__link--m-current--Color: var(--primary);
     --pf-v5-c-nav__link--m-current--after--BorderColor: var(--primary);
@@ -509,7 +147,6 @@ body[data-page-id="account"] .pf-v5-c-page__main {
     height: auto;
     min-width: 0;
     min-height: 26rem;
-    margin-top: 1.4rem;
 }
 
 body[data-page-id="account"] .pf-v5-c-page__main-section {
@@ -602,7 +239,6 @@ body[data-page-id="account"] .pf-v5-c-button.pf-m-link {
 }
 
 :root.dark body[data-page-id="account"] .pf-v5-c-button.pf-m-link,
-:root.jayson-theme-dark body[data-page-id="account"] .pf-v5-c-button.pf-m-link,
 :root.pf-v5-theme-dark body[data-page-id="account"] .pf-v5-c-button.pf-m-link {
     --pf-v5-c-button--m-link--Color: var(--primary);
     --pf-v5-c-button--m-link--hover--Color: var(--primary-strong-hover);
@@ -642,30 +278,16 @@ body[data-page-id="account"] .pf-v5-c-menu-toggle::before {
     outline-offset: 2px;
 }
 
-/* ==========================================================================
-   Responsive Design
-   ========================================================================== */
-
-@media (max-width: 75rem) {
-    body[data-page-id="account"] .pf-v5-c-page__sidebar {
-        max-width: calc(100vw - 2rem);
-    }
+@media (min-width: 768px) and (max-width: 1200px) {
+    .account-shell #content.site-grid { grid-template-columns: minmax(0, 1fr); }
+    .account-shell :is(#left-sidebar, #jayson-toggle-left) { display: none; }
 }
 
-@media (max-width: 48rem) {
-    body[data-page-id="account"] .pf-v5-c-page {
-        width: 100%;
-        padding-inline: 0.55rem;
-        gap: 0.85rem;
-    }
-
-    body[data-page-id="account"] .pf-v5-c-page__sidebar,
-    body[data-page-id="account"] .pf-v5-c-page__main {
-        margin-top: 0.5rem;
-    }
-
-    body[data-page-id="account"] .pf-v5-c-page__sidebar.pf-m-collapsed {
-        visibility: hidden;
+@media (max-width: 767px) {
+    body[data-page-id="account"] .pf-v5-c-page { gap: .65rem; }
+    body[data-page-id="account"] .pf-v5-c-page__sidebar { max-width: calc(100vw - 2rem); }
+    body[data-page-id="account"] .pf-v5-l-grid__item:has(.pf-v5-c-jump-links li:only-child) {
+        display: none;
     }
 
     body[data-page-id="account"] #applications-list-header {
@@ -698,43 +320,5 @@ body[data-page-id="account"] .pf-v5-c-menu-toggle::before {
 
     body[data-page-id="account"] #applications-list .pf-v5-c-data-list__expandable-content {
         padding-inline-start: 0.65rem !important;
-    }
-}
-
-@media (max-width: 40rem) {
-    body[data-page-id="account"] .pf-v5-c-masthead__brand img {
-        width: 1.65rem;
-        height: 1.65rem;
-    }
-
-    body[data-page-id="account"] .pf-v5-c-masthead__brand::after {
-        font-size: 0.88rem;
-    }
-
-    body[data-page-id="account"] .pf-v5-c-masthead__toggle button {
-        padding-inline: 0.55rem;
-    }
-}
-
-@media (max-width: 23rem) {
-    body[data-page-id="account"] .pf-v5-c-masthead__brand::after,
-    body[data-page-id="account"]:lang(zh) .pf-v5-c-masthead__brand::after {
-        content: "Jayson" / "";
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .jayson-account-hero .wave-layer,
-    .jayson-account-hero .hero-image-outgoing,
-    .jayson-account-hero .hero-image-current.is-crossfading,
-    .jayson-acct-btn.is-spinning svg {
-        transition: none !important;
-        animation: none !important;
-    }
-}
-
-@media (forced-colors: active) {
-    :focus-visible {
-        outline-color: Highlight;
     }
 }

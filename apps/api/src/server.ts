@@ -294,6 +294,11 @@ const userStorageUpload = multer({
 
 app.disable("x-powered-by");
 const corsMiddleware = cors({ origin: config.clientOrigin.split(","), credentials: false });
+const blogSitePath = "/api/site";
+const blogSiteCors = blogOidcConfig && cors({
+	origin: [...config.clientOrigin.split(","), blogOidcConfig.issuerUrl.origin],
+	methods: ["GET", "HEAD"],
+});
 const registrationAvatarPath = "/api/auth/oidc/avatars";
 const registrationAvatarCors = blogOidcConfig && cors({ origin: blogOidcConfig.issuerUrl.origin, methods: ["GET", "POST"] });
 app.use((req, res, next) => {
@@ -302,6 +307,7 @@ app.use((req, res, next) => {
 	// DAV router sees it.
 	if (req.path === DRIVE_DAV_MOUNT || req.path.startsWith(`${DRIVE_DAV_MOUNT}/`)) { next(); return; }
 	if (registrationAvatarCors && req.path === registrationAvatarPath) { registrationAvatarCors(req, res, next); return; }
+	if (blogSiteCors && req.path === blogSitePath) { blogSiteCors(req, res, next); return; }
 	corsMiddleware(req, res, next);
 });
 const jsonBodyParser = express.json({ limit: "32mb" });
@@ -1878,7 +1884,7 @@ app.get("/api/health", async (_req, res) => {
 	}
 });
 
-app.get("/api/site", async (_req, res, next) => {
+app.get(blogSitePath, async (_req, res, next) => {
 	try {
 		const [summary, categories, tags, announcement] = await Promise.all([siteSummary(), listCategories(), listTags(), getCurrentAnnouncement()]);
 		const favicon = typeof summary.site.siteFavicon === "string" ? summary.site.siteFavicon.trim() : "";

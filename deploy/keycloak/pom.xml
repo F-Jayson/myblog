@@ -19,5 +19,28 @@
     </dependencies>
     <build>
         <finalName>jayson-keycloak</finalName>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>src/main/theme-shared</directory>
+                <targetPath>theme/jayson/login</targetPath>
+            </resource>
+            <resource>
+                <directory>src/main/theme-shared</directory>
+                <targetPath>theme/jayson/account</targetPath>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../../packages/site-shell</directory>
+                <includes><include>blog-shell.css</include></includes>
+                <targetPath>theme/jayson/login/resources/css</targetPath>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../../packages/site-shell</directory>
+                <includes><include>blog-shell.css</include></includes>
+                <targetPath>theme/jayson/account/resources/css</targetPath>
+            </resource>
+        </resources>
     </build>
 </project>
