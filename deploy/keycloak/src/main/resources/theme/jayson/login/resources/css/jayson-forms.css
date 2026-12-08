@@ -1,0 +1,867 @@
+﻿/* ==========================================================================
+   Form Controls (Covers ALL Keycloak login / reset / update / OTP templates)
+   ========================================================================== */
+
+#kc-form-login,
+#kc-reset-password-form,
+#kc-passwd-update-form,
+#kc-otp-login-form,
+#kc-totp-settings-form,
+#kc-update-profile-form,
+.jayson-register {
+    display: grid;
+    gap: 0.95rem;
+}
+
+.form-group,
+.registration-field {
+    display: grid;
+    gap: 0.38rem;
+    margin: 0;
+    min-width: 0;
+}
+
+.form-group label,
+.registration-field label,
+.pf-c-form__label,
+.pf-c-form__label-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin: 0;
+    color: var(--muted-text);
+    font-size: 0.84rem;
+    font-weight: 700;
+    line-height: 1.35;
+}
+
+/* Text / Email / Password / Select inputs */
+.form-control,
+.pf-c-form-control,
+input[type="text"],
+input[type="email"],
+input[type="password"],
+input[type="tel"],
+input[type="number"],
+select.form-control,
+select.pf-c-form-control {
+    display: block;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.55rem 0.85rem;
+    border: 1px solid var(--line);
+    border-radius: 0.65rem;
+    background: var(--btn-bg);
+    color: var(--deep-text);
+    font-size: 0.93rem;
+    line-height: 1.4;
+    outline: none;
+    transition: border-color 0.16s var(--ease), background-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
+}
+
+.form-control::placeholder,
+.pf-c-form-control::placeholder,
+input::placeholder {
+    color: var(--faint-text);
+    opacity: 1;
+}
+
+.form-control:hover:not(:focus):not(:disabled),
+.pf-c-form-control:hover:not(:focus):not(:disabled) {
+    border-color: var(--line-strong);
+}
+
+.form-control:focus,
+.pf-c-form-control:focus,
+input[type="text"]:focus,
+input[type="email"]:focus,
+input[type="password"]:focus,
+input[type="tel"]:focus,
+select.form-control:focus {
+    border-color: var(--primary);
+    background: var(--card-bg-solid);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 20%, transparent);
+}
+
+input[aria-invalid="true"] {
+    border-color: var(--error);
+}
+
+input[aria-invalid="true"]:focus {
+    border-color: var(--error);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 20%, transparent);
+}
+
+/* Unified Password Input Group (Zero seam between input and eye toggle!) */
+.pf-c-input-group,
+.input-group {
+    display: flex;
+    align-items: stretch;
+    width: 100%;
+    min-height: 2.75rem;
+    border: 1px solid var(--line);
+    border-radius: 0.65rem;
+    background: var(--btn-bg);
+    overflow: hidden;
+    transition: border-color 0.16s var(--ease), background-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
+}
+
+.pf-c-input-group:hover:not(:focus-within),
+.input-group:hover:not(:focus-within) {
+    border-color: var(--line-strong);
+}
+
+.pf-c-input-group:focus-within,
+.input-group:focus-within {
+    border-color: var(--primary);
+    background: var(--card-bg-solid);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 20%, transparent);
+}
+
+.pf-c-input-group:has(input[aria-invalid="true"]),
+.input-group:has(input[aria-invalid="true"]) {
+    border-color: var(--error);
+}
+
+.pf-c-input-group:has(input[aria-invalid="true"]):focus-within,
+.input-group:has(input[aria-invalid="true"]):focus-within {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 20%, transparent);
+}
+
+.pf-c-input-group > input,
+.pf-c-input-group > .pf-c-form-control,
+.input-group > input,
+.input-group > .form-control {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 2.62rem;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+.pf-c-input-group > button[data-password-toggle],
+.pf-c-input-group > .pf-c-button.pf-m-control,
+.input-group > button[data-password-toggle] {
+    display: inline-grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 2.75rem;
+    min-height: 2.62rem;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--muted-text);
+    cursor: pointer;
+}
+
+.pf-c-input-group > button[data-password-toggle]:hover,
+.pf-c-input-group > .pf-c-button.pf-m-control:hover {
+    color: var(--primary-strong);
+    background: color-mix(in srgb, var(--primary) 10%, transparent);
+}
+
+:root.dark .pf-c-input-group > button[data-password-toggle]:hover,
+:root.jayson-theme-dark .pf-c-input-group > button[data-password-toggle]:hover,
+:root.dark .pf-c-input-group > .pf-c-button.pf-m-control:hover,
+:root.jayson-theme-dark .pf-c-input-group > .pf-c-button.pf-m-control:hover {
+    color: var(--primary);
+}
+
+/* Crisp Lucide SVG Eye / Eye-Off icons via CSS mask (works natively with Keycloak passwordVisibility.js) */
+.fa-eye,
+.fa-eye-slash {
+    display: inline-block;
+    width: 1.125rem;
+    height: 1.125rem;
+    font-style: normal;
+    background-color: currentColor;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-size: contain;
+    mask-size: contain;
+}
+
+.fa-eye {
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+}
+
+.fa-eye-slash {
+    -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49'/%3E%3Cpath d='M14.084 14.158a3 3 0 0 1-4.242-4.242'/%3E%3Cpath d='M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143'/%3E%3Cpath d='m2 2 20 20'/%3E%3C/svg%3E");
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49'/%3E%3Cpath d='M14.084 14.158a3 3 0 0 1-4.242-4.242'/%3E%3Cpath d='M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143'/%3E%3Cpath d='m2 2 20 20'/%3E%3C/svg%3E");
+}
+
+/* Settings row (Remember me + Forgot password) */
+.login-pf-settings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem 1rem;
+    margin-top: -0.15rem;
+}
+
+.login-pf-settings #kc-form-options {
+    display: flex;
+    align-items: center;
+}
+
+.login-pf-settings > div:last-child:not(#kc-form-options) {
+    margin-left: auto;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.checkbox label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: var(--muted-text);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+    accent-color: var(--primary-strong);
+    cursor: pointer;
+}
+
+/* Field helper & error text */
+.field-error,
+.pf-c-form__helper-text.pf-m-error,
+.input-error,
+#input-error,
+#input-error-username,
+#input-error-password,
+#input-error-password-confirm,
+#input-error-otp-code {
+    display: block;
+    margin: 0.15rem 0 0;
+    color: var(--error);
+    font-size: 0.8rem;
+    font-weight: 550;
+    line-height: 1.45;
+}
+
+.registration-field small {
+    color: var(--faint-text);
+    font-size: 0.76rem;
+    line-height: 1.45;
+}
+
+/* Buttons */
+#kc-form-buttons {
+    display: grid;
+    gap: 0.6rem;
+    margin-top: 0.2rem;
+}
+
+.btn,
+.pf-c-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 2.75rem;
+    padding: 0.55rem 1rem;
+    border-radius: 0.68rem;
+    font-size: 0.94rem;
+    font-weight: 700;
+    line-height: 1.3;
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color 0.16s var(--ease), transform 0.12s var(--ease), box-shadow 0.16s var(--ease);
+}
+
+.btn-block,
+.pf-m-block {
+    width: 100%;
+}
+
+.btn-primary,
+.pf-c-button.pf-m-primary,
+#kc-login {
+    border: 0;
+    background: var(--primary-strong);
+    color: var(--primary-text);
+    box-shadow: 0 6px 18px color-mix(in srgb, var(--primary-strong) 26%, transparent);
+}
+
+.btn-primary:hover:not(:disabled),
+.pf-c-button.pf-m-primary:hover:not(:disabled),
+#kc-login:hover:not(:disabled) {
+    background: var(--primary-strong-hover);
+    transform: translateY(-1px);
+    box-shadow: 0 8px 22px color-mix(in srgb, var(--primary-strong) 34%, transparent);
+    text-decoration: none;
+}
+
+.btn-primary:active:not(:disabled),
+.pf-c-button.pf-m-primary:active:not(:disabled),
+#kc-login:active:not(:disabled) {
+    transform: translateY(0);
+}
+
+.btn-default,
+.pf-c-button.pf-m-secondary,
+.registration-secondary,
+.captcha-refresh {
+    border: 1px solid var(--line);
+    background: var(--btn-bg);
+    color: var(--deep-text);
+    font-size: 0.84rem;
+    font-weight: 650;
+}
+
+.btn-default:hover:not(:disabled),
+.pf-c-button.pf-m-secondary:hover:not(:disabled),
+.registration-secondary:hover:not(:disabled),
+.captcha-refresh:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--primary) 38%, transparent);
+    background: var(--btn-hover);
+    color: var(--primary-strong);
+    text-decoration: none;
+}
+
+:root.dark .btn-default:hover:not(:disabled),
+:root.jayson-theme-dark .btn-default:hover:not(:disabled),
+:root.dark .pf-c-button.pf-m-secondary:hover:not(:disabled),
+:root.jayson-theme-dark .pf-c-button.pf-m-secondary:hover:not(:disabled),
+:root.dark .registration-secondary:hover:not(:disabled),
+:root.jayson-theme-dark .registration-secondary:hover:not(:disabled),
+:root.dark .captcha-refresh:hover:not(:disabled),
+:root.jayson-theme-dark .captcha-refresh:hover:not(:disabled) {
+    color: var(--primary);
+}
+
+button:disabled,
+input[type="submit"]:disabled {
+    opacity: 0.56;
+    cursor: not-allowed;
+    transform: none !important;
+}
+
+/* Focus-visible accessibility (Clean single ring for keyboard navigation) */
+a:focus-visible,
+button:focus-visible,
+input[type="submit"]:focus-visible,
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+/* ==========================================================================
+   Info Footer, Back Links & Alternate Flows
+   ========================================================================== */
+
+#kc-info {
+    margin: 1.25rem 0 0;
+}
+
+#kc-info-wrapper {
+    padding-top: 1rem;
+    border-top: 1px dashed var(--line);
+    color: var(--muted-text);
+    font-size: 0.88rem;
+    text-align: center;
+}
+
+#kc-registration-container,
+#kc-registration {
+    margin: 0;
+}
+
+#kc-registration span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+#kc-registration a {
+    font-weight: 700;
+}
+
+.auth-alt-way {
+    margin-top: 0.9rem;
+    text-align: center;
+    font-size: 0.86rem;
+}
+
+/* Reset Password / Info / Error / Logout Confirm pages */
+#kc-reset-password-form #kc-form-options {
+    order: 2;
+    margin-top: 0.45rem;
+    text-align: center;
+    font-size: 0.86rem;
+}
+
+#kc-reset-password-form #kc-form-buttons {
+    order: 1;
+}
+
+#kc-error-message,
+#kc-info-message,
+#kc-logout-confirm {
+    display: grid;
+    gap: 0.85rem;
+}
+
+#kc-error-message p,
+#kc-info-message p,
+#kc-logout-confirm p,
+.instruction {
+    margin: 0;
+    color: var(--muted-text);
+    font-size: 0.92rem;
+    line-height: 1.65;
+}
+
+#kc-logout-confirm .form-group {
+    margin-top: 0.35rem;
+}
+
+/* Social / Identity Providers */
+#kc-social-providers {
+    margin-top: 1.25rem;
+    padding-top: 1.1rem;
+    border-top: 1px dashed var(--line);
+}
+
+#kc-social-providers hr {
+    display: none;
+}
+
+#kc-social-providers h2,
+#kc-social-providers h4 {
+    margin: 0 0 0.75rem;
+    color: var(--muted-text);
+    font-size: 0.82rem;
+    font-weight: 700;
+    text-align: center;
+}
+
+.kc-social-links,
+#kc-social-providers ul {
+    display: grid;
+    gap: 0.55rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+#kc-social-providers ul li a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.6rem;
+    padding: 0.5rem 0.9rem;
+    border: 1px solid var(--line);
+    border-radius: 0.65rem;
+    background: var(--btn-bg);
+    color: var(--deep-text);
+    font-size: 0.88rem;
+    font-weight: 650;
+    text-decoration: none;
+}
+
+#kc-social-providers ul li a:hover {
+    background: var(--btn-hover);
+    color: var(--primary-strong);
+    text-decoration: none;
+}
+
+/* TOTP / OTP Setup */
+#kc-totp-settings {
+    margin: 0;
+    padding-left: 1.25rem;
+    color: var(--muted-text);
+    font-size: 0.88rem;
+    line-height: 1.65;
+}
+
+#kc-totp-settings li + li {
+    margin-top: 0.65rem;
+}
+
+#kc-totp-secret-qr-code {
+    margin: 0.65rem auto;
+    padding: 0.55rem;
+    border: 1px solid var(--line);
+    border-radius: 0.75rem;
+    background: #ffffff;
+}
+
+#kc-totp-secret-key {
+    display: inline-block;
+    padding: 0.35rem 0.65rem;
+    border-radius: 0.45rem;
+    background: var(--btn-bg);
+    color: var(--deep-text);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.88rem;
+    letter-spacing: 0.06em;
+    word-break: break-all;
+}
+
+/* ==========================================================================
+   Registration Page (Custom Captcha, Email Code & Avatar Picker)
+   ========================================================================== */
+
+.registration-inline {
+    display: flex;
+    align-items: stretch;
+    gap: 0.5rem;
+}
+
+.registration-inline input {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.captcha-refresh {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-height: 2.75rem;
+    padding: 0.25rem 0.4rem;
+    border-radius: 0.65rem;
+    overflow: hidden;
+}
+
+.captcha-refresh img {
+    display: block;
+    width: 124px;
+    max-width: 34vw;
+    height: auto;
+    border-radius: 0.4rem;
+}
+
+.registration-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-height: 2.75rem;
+    padding: 0 0.85rem;
+    border-radius: 0.65rem;
+    white-space: nowrap;
+}
+
+#registration-notice {
+    margin: -0.2rem 0 0;
+    padding: 0.6rem 0.8rem;
+    border-radius: 0.65rem;
+    border: 1px solid color-mix(in srgb, var(--error) 30%, transparent);
+    background: color-mix(in srgb, var(--error) 10%, transparent);
+    color: var(--error);
+    font-size: 0.82rem;
+    font-weight: 550;
+    line-height: 1.45;
+}
+
+#registration-notice:empty {
+    display: none;
+}
+
+#registration-notice[data-sent="true"] {
+    border-color: color-mix(in srgb, var(--success) 32%, transparent);
+    background: color-mix(in srgb, var(--success) 11%, transparent);
+    color: var(--success);
+}
+
+.registration-back {
+    justify-self: center;
+    margin-top: 0.15rem;
+    font-size: 0.86rem;
+    font-weight: 650;
+}
+
+/* Avatar Picker Sub-panel */
+.registration-avatars {
+    min-width: 0;
+    margin: 0;
+    padding: 0.9rem;
+    border: 1px solid var(--line);
+    border-radius: 0.8rem;
+    background: color-mix(in srgb, var(--btn-bg) 52%, transparent);
+}
+
+.registration-avatars-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 0 0.72rem;
+    color: var(--muted-text);
+    font-size: 0.84rem;
+    font-weight: 700;
+}
+
+.registration-avatar-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.registration-avatar-preview {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    width: 3.1rem;
+    height: 3.1rem;
+    border: 2px solid color-mix(in srgb, var(--primary) 45%, transparent);
+    border-radius: 50%;
+    background: var(--card-bg-solid);
+    color: var(--primary);
+    overflow: hidden;
+}
+
+.registration-avatar-placeholder {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    color: var(--muted-text);
+}
+
+.registration-avatar-preview:has(img:not([hidden])) .registration-avatar-placeholder {
+    display: none;
+}
+
+.registration-avatar-preview img,
+.registration-avatar-presets img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.registration-avatar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+
+.registration-avatar-actions .registration-secondary {
+    min-height: 2.2rem;
+    padding: 0 0.75rem;
+    font-size: 0.8rem;
+}
+
+.registration-avatar-presets {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0.45rem;
+    margin-top: 0.78rem;
+    padding-top: 0.72rem;
+    border-top: 1px dashed var(--line);
+}
+
+.registration-avatar-presets:empty {
+    display: none;
+}
+
+.registration-avatar-presets button {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    aspect-ratio: 1;
+    max-width: 2.55rem;
+    justify-self: center;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 50%;
+    background: var(--card-bg-solid);
+    overflow: hidden;
+    transition: border-color 0.14s var(--ease), transform 0.14s var(--ease), box-shadow 0.14s var(--ease);
+}
+
+.registration-avatar-presets button:hover {
+    border-color: color-mix(in srgb, var(--primary) 65%, transparent);
+    transform: translateY(-1px) scale(1.06);
+}
+
+.registration-avatar-presets button[aria-pressed="true"] {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 26%, transparent);
+    transform: scale(1.06);
+}
+
+#registration-avatar-status {
+    margin: 0.55rem 0 0;
+    color: var(--muted-text);
+    font-size: 0.8rem;
+}
+
+#registration-avatar-status:empty {
+    display: none;
+}
+
+/* ==========================================================================
+   Site Footer (mirrors blog.fjayson.com & apps/portal)
+   ========================================================================== */
+
+.site-footer {
+    position: relative;
+    z-index: 30;
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.55rem 1.35rem;
+    width: min(92vw, var(--page-width));
+    margin: auto auto 0;
+    padding: 1.25rem 1rem 2rem;
+    color: var(--faint-text);
+    font-size: 0.76rem;
+}
+
+.site-footer a {
+    color: var(--muted-text);
+    font-weight: 550;
+}
+
+.site-footer a:hover {
+    color: var(--primary-strong);
+}
+
+:root.dark .site-footer a:hover,
+:root.jayson-theme-dark .site-footer a:hover {
+    color: var(--primary);
+}
+
+/* ==========================================================================
+   Responsive Design
+   ========================================================================== */
+
+@media (max-width: 767px) {
+    :root {
+        font-size: 15px;
+    }
+
+    .top-row {
+        width: 100%;
+        padding: 0;
+    }
+
+    .navbar {
+        width: 100%;
+        margin: 0;
+        padding: 0.35rem 0.65rem 0.35rem 0.75rem;
+        border-left: 0;
+        border-right: 0;
+        border-radius: 0;
+    }
+
+    .desktop-navigation {
+        display: none;
+    }
+
+    .brand {
+        padding: 0 0.35rem;
+        font-size: 0.96rem;
+    }
+
+    .hero {
+        height: 29vh;
+        min-height: 13.5rem;
+    }
+
+    .hero-content {
+        padding: 3.4rem 1rem 2.8rem;
+    }
+
+    .hero-title {
+        font-size: clamp(1.55rem, 7vw, 2.05rem);
+    }
+
+    .hero-subtitle {
+        font-size: 0.86rem;
+    }
+
+    .hero-waves {
+        height: 9vh;
+        min-height: 2.6rem;
+    }
+
+    .auth-main {
+        width: calc(100% - 1.2rem);
+        margin-top: -2.6rem;
+    }
+
+    .auth-card {
+        padding: 1.35rem 1.1rem 1.45rem;
+    }
+
+    .registration-avatar-presets {
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+        gap: 0.35rem;
+    }
+}
+
+@media (max-width: 440px) {
+    .locale-label {
+        display: none;
+    }
+
+    .locale-trigger {
+        padding: 0 0.5rem;
+    }
+
+    .registration-avatar-presets {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+
+    .registration-inline {
+        flex-wrap: wrap;
+    }
+
+    .registration-inline input {
+        flex-basis: 100%;
+    }
+
+    .captcha-refresh,
+    .registration-inline .registration-secondary {
+        width: 100%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+    }
+
+    .hero-waves .wave-layer,
+    .hero-image-outgoing,
+    .hero-image-current.is-crossfading,
+    .icon-button.is-spinning svg {
+        animation: none !important;
+    }
+}
+
+@media (forced-colors: active) {
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible {
+        outline-color: Highlight;
+    }
+}

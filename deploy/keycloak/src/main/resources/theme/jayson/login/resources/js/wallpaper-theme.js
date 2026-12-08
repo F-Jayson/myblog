@@ -4,6 +4,17 @@
     if (window.__jaysonAuthUiInit) return;
     window.__jaysonAuthUiInit = true;
 
+    /* ---------------------------------------------------------------------
+     * Storage helpers & shared keys (template.ftl 首屏脚本使用同一批键)
+     * ------------------------------------------------------------------- */
+    const COLOR_KEY = "jayson-auth-color-mode";
+    const HUE_KEY = "jayson-auth-hue";
+    const WAVES_KEY = "jayson-auth-waves";
+    const SIDEBAR_LEFT_KEY = "jayson-auth-sidebar-left";
+    const SIDEBAR_RIGHT_KEY = "jayson-auth-sidebar-right";
+    const SESSION_WP_URL_KEY = "jayson-auth-wp-url";
+    const SESSION_WP_INDEX_KEY = "jayson-auth-wp-index";
+
     const LOCAL_WALLPAPERS = [
         "wallpapers/d1.avif",
         "wallpapers/d2.avif",
@@ -15,9 +26,7 @@
     const LIVE_WALLPAPER_API = "https://blog.fjayson.com/api/wallpaper";
     const ROTATE_INTERVAL_MS = 22000;
     const PRELOAD_TIMEOUT_MS = 9000;
-    const STORAGE_COLOR_KEY = "jayson-auth-color-mode";
-    const SESSION_WP_URL_KEY = "jayson-auth-wp-url";
-    const SESSION_WP_INDEX_KEY = "jayson-auth-wp-index";
+    const DEFAULT_HUE = 240;
 
     const scriptEl =
         document.currentScript ||
@@ -32,7 +41,8 @@
     };
     const localUrls = LOCAL_WALLPAPERS.map(resolveAsset).filter(Boolean);
 
-    const isZh = () => /^zh/i.test(document.documentElement.lang || navigator.language || "zh");
+    const isZh = () =>
+        /^zh/i.test(document.documentElement.lang || navigator.language || "zh");
     const t = (zh, en) => (isZh() ? zh : en);
 
     const readStorage = (store, key) => {
@@ -47,21 +57,29 @@
             if (value == null) store.removeItem(key);
             else store.setItem(key, value);
         } catch {
-            /* ignore storage restrictions */
+            /* storage may be blocked in private mode */
         }
+    };
+
+    const clampHue = (value) => {
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed)) return DEFAULT_HUE;
+        return Math.min(360, Math.max(0, Math.round(parsed)));
     };
 
     const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
     const reduceMotionMedia = window.matchMedia("(prefers-reduced-motion: reduce)");
 
+    /* ---------------------------------------------------------------------
+     * Theme (light / dark)
+     * ------------------------------------------------------------------- */
     const getEffectiveTheme = () => {
-        const saved = readStorage(localStorage, STORAGE_COLOR_KEY);
+        const saved = readStorage(localStorage, COLOR_KEY);
         if (saved === "dark" || saved === "light") return saved;
         return darkMedia.matches ? "dark" : "light";
     };
 
     let themeBtn = null;
-    let wpNextBtn = null;
 
     const syncThemeButton = () => {
         if (!themeBtn) return;
@@ -89,11 +107,49 @@
     applyColorTheme(getEffectiveTheme());
 
     darkMedia.addEventListener("change", () => {
-        if (!readStorage(localStorage, STORAGE_COLOR_KEY)) {
+        if (!readStorage(localStorage, COLOR_KEY)) {
             applyColorTheme(getEffectiveTheme());
         }
     });
 
+    /* ---------------------------------------------------------------------
+     * Display settings: hue slider, reset, waves toggle
+     * ------------------------------------------------------------------- */
+    let hueSlider = null;
+    let hueValue = null;
+    let wavesToggle = null;
+
+    const applyHue = (value) => {
+        const hue = clampHue(value);
+        document.documentElement.style.setProperty("--hue", String(hue));
+        if (hueSlider) hueSlider.value = String(hue);
+        if (hueValue) hueValue.textContent = String(hue);
+        return hue;
+    };
+
+    const setHue = (value) => {
+        const hue = applyHue(value);
+        writeStorage(localStorage, HUE_KEY, String(hue));
+    };
+
+    const syncWavesToggle = (enabled) => {
+        document.documentElement.classList.toggle("jayson-waves-off", !enabled);
+        if (wavesToggle) {
+            wavesToggle.setAttribute("aria-pressed", String(enabled));
+        }
+    };
+
+    const applySavedWaves = () => {
+        const saved = readStorage(localStorage, WAVES_KEY);
+        syncWavesToggle(saved !== "off");
+    };
+
+    applyHue(readStorage(localStorage, HUE_KEY) ?? DEFAULT_HUE);
+    applySavedWaves();
+
+    /* ---------------------------------------------------------------------
+     * Wallpaper carousel (local wallpapers + live API with local fallback)
+     * ------------------------------------------------------------------- */
     const cssUrl = (url) => `url("${String(url).replace(/["\\]/g, "\\$&")}")`;
 
     const preloadImage = (url) =>
@@ -145,7 +201,9 @@
 
     const getFadeMs = () => {
         const raw = parseFloat(
-            window.getComputedStyle(document.documentElement).getPropertyValue("--hero-fade-ms")
+            window
+                .getComputedStyle(document.documentElement)
+                .getPropertyValue("--hero-fade-ms")
         );
         return Number.isFinite(raw) && raw > 0 ? raw : 1100;
     };
@@ -192,6 +250,8 @@
 
     const buildLiveWallpaperUrl = () =>
         `${LIVE_WALLPAPER_API}?t=${Date.now()}&r=${Math.random().toString(36).slice(2, 8)}`;
+
+    let wpNextBtn = null;
 
     const syncWpButton = () => {
         if (!wpNextBtn) return;
@@ -252,10 +312,13 @@
         }, ROTATE_INTERVAL_MS);
     };
 
-    const initLocaleDropdown = () => {
-        const dropdown = document.getElementById("kc-locale");
-        const trigger = document.getElementById("kc-current-locale-link");
-        if (!dropdown || !trigger) return;
+    /* ---------------------------------------------------------------------
+     * Dropdowns: navbar "more" + Keycloak locale switch
+     * ------------------------------------------------------------------- */
+    const initDropdown = (dropdownId, triggerId) => {
+        const dropdown = document.getElementById(dropdownId);
+        const trigger = document.getElementById(triggerId);
+        if (!dropdown || !trigger) return null;
 
         const setOpen = (open) => {
             dropdown.classList.toggle("is-open", open);
@@ -278,8 +341,220 @@
                 trigger.focus();
             }
         });
+
+        return { dropdown, trigger, setOpen };
     };
 
+    /* ---------------------------------------------------------------------
+     * Display settings panel
+     * ------------------------------------------------------------------- */
+    let settingsPanel = null;
+    let settingsBtn = null;
+
+    const setSettingsOpen = (open) => {
+        if (!settingsPanel || !settingsBtn) return;
+        settingsPanel.hidden = !open;
+        settingsBtn.setAttribute("aria-expanded", String(open));
+        settingsBtn.classList.toggle("is-active", open);
+    };
+
+    const initSettingsPanel = () => {
+        settingsPanel = document.getElementById("jayson-settings-panel");
+        settingsBtn = document.getElementById("jayson-settings-toggle");
+        hueSlider = document.getElementById("jayson-hue-slider");
+        hueValue = document.getElementById("jayson-hue-value");
+        wavesToggle = document.getElementById("jayson-waves-toggle");
+        const hueReset = document.getElementById("jayson-hue-reset");
+        if (!settingsPanel || !settingsBtn) return;
+
+        setSettingsOpen(false);
+
+        settingsBtn.addEventListener("click", (event) => {
+            event.stopPropagation();
+            setSettingsOpen(settingsPanel.hidden);
+        });
+
+        document.addEventListener("click", (event) => {
+            if (settingsPanel.hidden) return;
+            if (settingsPanel.contains(event.target)) return;
+            if (settingsBtn.contains(event.target)) return;
+            setSettingsOpen(false);
+        });
+
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && !settingsPanel.hidden) {
+                setSettingsOpen(false);
+                settingsBtn.focus();
+            }
+        });
+
+        if (hueSlider) {
+            applyHue(readStorage(localStorage, HUE_KEY) ?? DEFAULT_HUE);
+            hueSlider.addEventListener("input", (event) => {
+                setHue(event.target.value);
+            });
+            hueSlider.addEventListener("change", (event) => {
+                setHue(event.target.value);
+            });
+        }
+
+        if (hueReset) {
+            hueReset.addEventListener("click", () => {
+                setHue(DEFAULT_HUE);
+            });
+        }
+
+        if (wavesToggle) {
+            syncWavesToggle(readStorage(localStorage, WAVES_KEY) !== "off");
+            wavesToggle.addEventListener("click", () => {
+                const next = wavesToggle.getAttribute("aria-pressed") !== "true";
+                syncWavesToggle(next);
+                writeStorage(localStorage, WAVES_KEY, next ? "on" : "off");
+            });
+        }
+    };
+
+    /* ---------------------------------------------------------------------
+     * Mobile drawer
+     * ------------------------------------------------------------------- */
+    const initMobileDrawer = () => {
+        const overlay = document.getElementById("jayson-mobile-overlay");
+        const openBtn = document.getElementById("jayson-mobile-open");
+        const closeBtn = document.getElementById("jayson-mobile-close");
+        if (!overlay || !openBtn) return;
+
+        const setOpen = (open) => {
+            overlay.hidden = !open;
+            document.body.classList.toggle("jayson-drawer-open", open);
+            openBtn.setAttribute("aria-expanded", String(open));
+            if (open && closeBtn) closeBtn.focus();
+        };
+
+        setOpen(false);
+        openBtn.addEventListener("click", () => setOpen(true));
+        if (closeBtn) closeBtn.addEventListener("click", () => setOpen(false));
+        overlay.addEventListener("click", (event) => {
+            if (event.target === overlay) setOpen(false);
+        });
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && !overlay.hidden) setOpen(false);
+        });
+    };
+
+    /* ---------------------------------------------------------------------
+     * Sidebars collapse + back-to-top (persisted in localStorage)
+     * ------------------------------------------------------------------- */
+    const initSidebarControls = () => {
+        const grid = document.querySelector(".site-grid");
+        const leftBtn = document.getElementById("jayson-toggle-left");
+        const rightBtn = document.getElementById("jayson-toggle-right");
+        if (!grid) return;
+
+        const setCollapsed = (side, collapsed, persist) => {
+            const className = side === "left" ? "collapse-left" : "collapse-right";
+            grid.classList.toggle(className, collapsed);
+            const btn = side === "left" ? leftBtn : rightBtn;
+            if (btn) {
+                const expanded = !collapsed;
+                btn.setAttribute("aria-expanded", String(expanded));
+                const collapseLabel = side === "left"
+                    ? t("收起左侧栏", "Collapse left sidebar")
+                    : t("收起右侧栏", "Collapse right sidebar");
+                const expandLabel = side === "left"
+                    ? t("展开左侧栏", "Expand left sidebar")
+                    : t("展开右侧栏", "Expand right sidebar");
+                const label = collapsed ? expandLabel : collapseLabel;
+                btn.title = label;
+                btn.setAttribute("aria-label", label);
+                btn.dataset.collapsed = String(collapsed);
+            }
+            if (persist) {
+                writeStorage(
+                    localStorage,
+                    side === "left" ? SIDEBAR_LEFT_KEY : SIDEBAR_RIGHT_KEY,
+                    collapsed ? "closed" : "open"
+                );
+            }
+        };
+
+        setCollapsed("left", readStorage(localStorage, SIDEBAR_LEFT_KEY) === "closed", false);
+        setCollapsed("right", readStorage(localStorage, SIDEBAR_RIGHT_KEY) === "closed", false);
+
+        if (leftBtn) {
+            leftBtn.addEventListener("click", () => {
+                setCollapsed("left", !grid.classList.contains("collapse-left"), true);
+            });
+        }
+        if (rightBtn) {
+            rightBtn.addEventListener("click", () => {
+                setCollapsed("right", !grid.classList.contains("collapse-right"), true);
+            });
+        }
+
+        const topBtn = document.getElementById("jayson-scroll-top");
+        if (topBtn) {
+            const syncVisible = () => {
+                topBtn.hidden = window.scrollY <= 400;
+            };
+            syncVisible();
+            window.addEventListener("scroll", syncVisible, { passive: true });
+            topBtn.addEventListener("click", () => {
+                window.scrollTo({
+                    top: 0,
+                    behavior: reduceMotionMedia.matches ? "auto" : "smooth",
+                });
+            });
+        }
+    };
+
+    /* ---------------------------------------------------------------------
+     * Monthly calendar (highlights today)
+     * ------------------------------------------------------------------- */
+    const renderCalendar = () => {
+        const host = document.getElementById("jayson-calendar");
+        if (!host) return;
+        const label = host.querySelector("b");
+        const grid = host.querySelector(".calendar-grid");
+        if (!grid) return;
+
+        const now = new Date();
+        const year = now.getFullYear();
+        const month = now.getMonth();
+        const today = now.getDate();
+        const firstWeekday = new Date(year, month, 1).getDay();
+        const daysInMonth = new Date(year, month + 1, 0).getDate();
+        const weekdays = isZh() ? "日一二三四五六".split("") : ["S", "M", "T", "W", "T", "F", "S"];
+
+        if (label) {
+            label.textContent = isZh()
+                ? `${year} 年 ${month + 1} 月`
+                : new Intl.DateTimeFormat("en", { year: "numeric", month: "long" }).format(now);
+        }
+
+        grid.replaceChildren();
+        for (const day of weekdays) {
+            const head = document.createElement("span");
+            head.textContent = day;
+            grid.appendChild(head);
+        }
+
+        for (let i = 0; i < firstWeekday; i += 1) {
+            const filler = document.createElement("i");
+            filler.className = "is-outside";
+            grid.appendChild(filler);
+        }
+
+        for (let day = 1; day <= daysInMonth; day += 1) {
+            const cell = document.createElement("i");
+            cell.textContent = String(day);
+            if (day === today) cell.className = "today";
+            grid.appendChild(cell);
+        }
+    };
+
+    /* ---------------------------------------------------------------------
+     * Boot
+     * ------------------------------------------------------------------- */
     const init = () => {
         themeBtn = document.getElementById("jayson-theme-toggle");
         wpNextBtn = document.getElementById("jayson-wp-next");
@@ -288,7 +563,7 @@
         if (themeBtn) {
             themeBtn.addEventListener("click", () => {
                 const nextTheme = getEffectiveTheme() === "dark" ? "light" : "dark";
-                writeStorage(localStorage, STORAGE_COLOR_KEY, nextTheme);
+                writeStorage(localStorage, COLOR_KEY, nextTheme);
                 applyColorTheme(nextTheme);
             });
             syncThemeButton();
@@ -301,11 +576,20 @@
             });
         }
 
-        initLocaleDropdown();
+        initDropdown("jayson-more-dropdown", "jayson-more-toggle");
+        initDropdown("kc-locale", "kc-current-locale-link");
+        initSettingsPanel();
+        initMobileDrawer();
+        initSidebarControls();
+        renderCalendar();
 
         if (slidesEl) {
             const storedIndex = Number(readStorage(sessionStorage, SESSION_WP_INDEX_KEY));
-            if (Number.isInteger(storedIndex) && storedIndex >= 0 && storedIndex < localUrls.length) {
+            if (
+                Number.isInteger(storedIndex) &&
+                storedIndex >= 0 &&
+                storedIndex < localUrls.length
+            ) {
                 localIndex = storedIndex;
             } else if (localUrls.length > 0) {
                 localIndex = Math.floor(Math.random() * localUrls.length);
