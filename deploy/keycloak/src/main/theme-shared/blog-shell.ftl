@@ -9,24 +9,27 @@
     <script>
         (function () {
             var root = document.documentElement;
-            var savedTheme = null;
-            var savedHue = null;
-            var savedWaves = null;
-            try {
-                savedTheme = localStorage.getItem("jayson-auth-color-mode");
-                savedHue = localStorage.getItem("jayson-auth-hue");
-                savedWaves = localStorage.getItem("jayson-auth-waves");
-            } catch (e) { /* storage may be blocked */ }
+            var read = function (key) {
+                try { return localStorage.getItem(key); } catch (e) { return null; }
+            };
+            var savedTheme = read("jayson-auth-color-mode");
             var dark = savedTheme === "dark" || savedTheme === "light"
                 ? savedTheme === "dark"
                 : window.matchMedia("(prefers-color-scheme: dark)").matches;
             root.classList.toggle("dark", dark);
             root.classList.toggle("pf-v5-theme-dark", dark);
             root.setAttribute("data-jayson-theme", dark ? "dark" : "light");
-            var hue = parseInt(savedHue, 10);
+            var hue = parseInt(read("jayson-auth-hue"), 10);
             if (!isFinite(hue) || hue < 0 || hue > 360) hue = 240;
             root.style.setProperty("--hue", String(hue));
-            if (savedWaves === "off") root.classList.add("jayson-waves-off");
+            if (read("jayson-auth-waves") === "off") root.classList.add("jayson-waves-off");
+            var mode = read("jayson-auth-wallpaper") || "banner";
+            if (mode !== "full" && mode !== "none") mode = "banner";
+            root.classList.remove("wallpaper-banner", "wallpaper-full", "wallpaper-none");
+            root.classList.add("wallpaper-" + mode);
+            if (read("jayson-auth-card-border") === "on") root.classList.add("card-enhanced");
+            if (read("jayson-auth-card-follow") === "on") root.classList.add("card-follow-theme");
+            if (read("jayson-auth-gradient") === "off") root.classList.add("gradient-disabled");
             var metaEl = document.querySelector('meta[name="theme-color"]');
             if (metaEl) metaEl.setAttribute("content", dark ? "#080f0c" : "#e9f1ed");
         })();
@@ -144,33 +147,124 @@
                     </button>
                 </div>
 
-                <div class="floating-panel settings-panel" id="jayson-settings-panel" hidden>
-                    <div class="settings-panel-head">
-                        <span class="widget-title">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+                <div class="floating-panel settings-panel settings-panel-rich" id="jayson-settings-panel" hidden>
+                    <div class="settings-tabs" role="tablist" aria-label="${text('jaysonDisplaySettings')}">
+                        <button type="button" class="selected" data-settings-tab="appearance" role="tab" aria-selected="true">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
                             <span>${text("jaysonSettingsAppearance")}</span>
-                        </span>
+                        </button>
+                        <button type="button" data-settings-tab="wallpaper" role="tab" aria-selected="false">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
+                            <span>${text("jaysonSettingsWallpaper")}</span>
+                        </button>
+                        <button type="button" data-settings-tab="effects" role="tab" aria-selected="false">
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7.5a4.5 4.5 0 1 1 4.5 4.5M12 7.5A4.5 4.5 0 1 0 7.5 12M12 7.5V9m4.5 2.5a4.5 4.5 0 1 1-4.5 4.5M16.5 12H15m-3 4.5A4.5 4.5 0 1 1 7.5 12M7.5 12H9m-1.5 1.5c-1.7 1.7-3.3 4-2.6 6.1M16.5 12c1.7 1.7 3.3 4 2.6 6.1"/><circle cx="12" cy="12" r="2.5"/></svg>
+                            <span>${text("jaysonSettingsEffects")}</span>
+                        </button>
                     </div>
 
-                    <div class="settings-section">
-                        <div class="settings-section-title">
-                            <span>${text("jaysonSettingsHue")}</span>
-                            <button type="button" id="jayson-hue-reset" title="${text('jaysonSettingsReset')}" aria-label="${text('jaysonSettingsReset')}">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                    <div class="settings-tab-panel" data-settings-panel="appearance">
+                        <div class="settings-section">
+                            <div class="settings-section-title">
+                                <span>${text("jaysonSettingsHue")}</span>
+                                <button type="button" id="jayson-hue-reset" title="${text('jaysonSettingsReset')}" aria-label="${text('jaysonSettingsReset')}">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                                </button>
+                            </div>
+                            <div class="hue-heading"><span id="jayson-hue-value">240</span></div>
+                            <input class="hue-slider" id="jayson-hue-slider" type="range" min="0" max="360" step="5" value="240"
+                                   aria-label="${text('jaysonSettingsHue')}" />
+                        </div>
+
+                        <div class="settings-section">
+                            <div class="settings-section-title">
+                                <span>${text("jaysonSettingsCard")}</span>
+                                <button type="button" id="jayson-card-reset" title="${text('jaysonSettingsReset')}" aria-label="${text('jaysonSettingsReset')}">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                                </button>
+                            </div>
+                            <button type="button" class="settings-toggle" id="jayson-card-border-toggle" aria-pressed="false">
+                                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+                                <span>${text("jaysonCardBorder")}</span>
+                                <i class="toggle-switch" aria-hidden="true"><b></b></i>
+                            </button>
+                            <button type="button" class="settings-toggle" id="jayson-card-follow-toggle" aria-pressed="false">
+                                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+                                <span>${text("jaysonCardFollow")}</span>
+                                <i class="toggle-switch" aria-hidden="true"><b></b></i>
                             </button>
                         </div>
-                        <div class="hue-heading"><span id="jayson-hue-value">240</span></div>
-                        <input class="hue-slider" id="jayson-hue-slider" type="range" min="0" max="360" step="5" value="240"
-                               aria-label="${text('jaysonSettingsHue')}" />
                     </div>
 
-                    <div class="settings-section">
-                        <button type="button" class="settings-toggle" id="jayson-waves-toggle" aria-pressed="true">
-                            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/></svg>
-                            <span>${text("jaysonSettingsWaves")}</span>
-                            <i class="toggle-switch" aria-hidden="true"><b></b></i>
-                        </button>
-                        <p class="settings-hint">${text("jaysonSettingsWavesHint")}</p>
+                    <div class="settings-tab-panel" data-settings-panel="wallpaper" hidden>
+                        <div class="settings-section">
+                            <div class="settings-section-title">
+                                <span>${text("jaysonWallpaperMode")}</span>
+                                <button type="button" id="jayson-wallpaper-reset" title="${text('jaysonSettingsReset')}" aria-label="${text('jaysonSettingsReset')}">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                                </button>
+                            </div>
+                            <div class="settings-choice-grid wallpaper-choice-grid" id="jayson-wallpaper-modes">
+                                <button type="button" class="selected" data-wallpaper-mode="banner">
+                                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
+                                    <span>${text("jaysonWallpaperBanner")}</span>
+                                </button>
+                                <button type="button" data-wallpaper-mode="full">
+                                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 14 5-5 4 4 3-3 6 6"/></svg>
+                                    <span>${text("jaysonWallpaperFull")}</span>
+                                </button>
+                                <button type="button" data-wallpaper-mode="none">
+                                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></svg>
+                                    <span>${text("jaysonWallpaperNone")}</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="settings-section">
+                            <div class="settings-section-title">
+                                <span>${text("jaysonSettingsWallpaper")}</span>
+                                <button type="button" id="jayson-wallpaper-misc-reset" title="${text('jaysonSettingsReset')}" aria-label="${text('jaysonSettingsReset')}">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                                </button>
+                            </div>
+                            <button type="button" class="settings-toggle" id="jayson-carousel-toggle" aria-pressed="false">
+                                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+                                <span>${text("jaysonCarousel")}</span>
+                                <i class="toggle-switch" aria-hidden="true"><b></b></i>
+                            </button>
+                            <div class="settings-range" id="jayson-carousel-interval-row" hidden>
+                                <label><span>${text("jaysonCarouselInterval")}</span><output id="jayson-carousel-interval-value">22s</output></label>
+                                <input type="range" id="jayson-carousel-interval" min="15" max="120" step="5" value="22"
+                                       aria-label="${text('jaysonCarouselInterval')}" />
+                            </div>
+                            <button type="button" class="settings-toggle" id="jayson-waves-toggle" aria-pressed="true">
+                                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/></svg>
+                                <span>${text("jaysonSettingsWaves")}</span>
+                                <i class="toggle-switch" aria-hidden="true"><b></b></i>
+                            </button>
+                            <button type="button" class="settings-toggle" id="jayson-gradient-toggle" aria-pressed="true">
+                                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 15h20"/><path d="M7 4v11"/></svg>
+                                <span>${text("jaysonGradient")}</span>
+                                <i class="toggle-switch" aria-hidden="true"><b></b></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="settings-tab-panel" data-settings-panel="effects" hidden>
+                        <div class="settings-section">
+                            <div class="settings-section-title">
+                                <span>${text("jaysonSettingsEffects")}</span>
+                                <button type="button" id="jayson-sakura-reset" title="${text('jaysonSettingsReset')}" aria-label="${text('jaysonSettingsReset')}">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                                </button>
+                            </div>
+                            <button type="button" class="settings-toggle" id="jayson-sakura-toggle" aria-pressed="false">
+                                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7.5a4.5 4.5 0 1 1 4.5 4.5M12 7.5A4.5 4.5 0 1 0 7.5 12M12 7.5V9m4.5 2.5a4.5 4.5 0 1 1-4.5 4.5M16.5 12H15m-3 4.5A4.5 4.5 0 1 1 7.5 12M7.5 12H9m-1.5 1.5c-1.7 1.7-3.3 4-2.6 6.1M16.5 12c1.7 1.7 3.3 4 2.6 6.1"/><circle cx="12" cy="12" r="2.5"/></svg>
+                                <span>${text("jaysonSakura")}</span>
+                                <i class="toggle-switch" aria-hidden="true"><b></b></i>
+                            </button>
+                            <p class="settings-hint">${text("jaysonSakuraHint")}</p>
+                        </div>
                     </div>
                 </div>
             </nav>

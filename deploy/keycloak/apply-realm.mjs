@@ -108,8 +108,12 @@ if (passwordAction.authenticationConfig) {
     await api(`/authentication/executions/${passwordAction.id}/config`, "POST", { alias: "Jayson registration password", config: passwordConfig });
 }
 
+// 「名」「姓」不再必填，并且只允许管理员查看/编辑，普通用户在账号中心「个人信息」页看不到这两个字段。
 for (const attribute of profile.attributes) {
-    if (attribute.name === "firstName" || attribute.name === "lastName") delete attribute.required;
+    if (attribute.name === "firstName" || attribute.name === "lastName") {
+        delete attribute.required;
+        attribute.permissions = { view: ["admin"], edit: ["admin"] };
+    }
 }
 if (!profile.attributes.some((attribute) => attribute.name === "nickname")) {
     profile.attributes.push({

@@ -196,6 +196,7 @@ img {
     position: absolute;
     top: calc(100% + 0.55rem);
     left: 0;
+    /* 上方透明悬停桥（::before 见下），覆盖按钮与弹层之间的竖向空隙 */
     display: grid;
     gap: 0.18rem;
     min-width: 9.5rem;
@@ -221,6 +222,18 @@ img {
     transform: translateY(0);
 }
 
+/* 无缝悬停桥：覆盖 top 空隙，鼠标从按钮移入菜单途中不会离开 hover 区域 */
+.dropdown-menu::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -1.1rem;
+    height: 1.1rem;
+    background: transparent;
+}
+
+/* JS 侧另有 160ms 防抖关闭；这里保留 hover 打开以贴合博客手感 */
 @media (hover: hover) and (pointer: fine) {
     .nav-dropdown:hover > .dropdown-menu {
         opacity: 1;
@@ -392,14 +405,74 @@ img {
     padding: 0.9rem 1rem 1rem;
 }
 
-.settings-panel-head {
-    display: flex;
+/* 与博客 DisplaySettings 完全一致的毛玻璃富面板 */
+.settings-panel-rich {
+    width: min(24rem, calc(100vw - 1rem));
+    max-height: min(80vh, 42rem);
+    overflow-y: auto;
+    padding: 0.7rem 0.85rem 0.85rem;
+    border: 1px solid rgb(255 255 255 / 0.35);
+    background: rgb(218 228 235 / 0.9);
+    -webkit-backdrop-filter: blur(22px) saturate(135%);
+    backdrop-filter: blur(22px) saturate(135%);
+    color: var(--deep-text);
+    scrollbar-width: thin;
+}
+
+:root.dark .settings-panel-rich {
+    background: rgb(25 34 37 / 0.9);
+    border-color: rgb(255 255 255 / 0.14);
+}
+
+.settings-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.15rem;
+    margin: -0.1rem -0.2rem 0.6rem;
+    border-bottom: 1px solid rgb(0 0 0 / 0.08);
+}
+
+:root.dark .settings-tabs {
+    border-bottom-color: rgb(255 255 255 / 0.12);
+}
+
+.settings-tabs button {
+    position: relative;
+    display: inline-flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    padding-bottom: 0.55rem;
-    margin-bottom: 0.2rem;
-    border-bottom: 1px solid var(--line);
+    justify-content: center;
+    gap: 0.38rem;
+    min-height: 2.5rem;
+    padding: 0.35rem 0.2rem;
+    border-radius: 0.45rem 0.45rem 0 0;
+    background: transparent;
+    color: rgb(44 59 76 / 0.78);
+    font-size: 0.84rem;
+    font-weight: 650;
+}
+
+:root.dark .settings-tabs button {
+    color: rgb(255 255 255 / 0.66);
+}
+
+.settings-tabs button:hover,
+.settings-tabs button.selected {
+    color: var(--primary);
+}
+
+.settings-tabs button.selected::after {
+    content: "";
+    position: absolute;
+    right: 12%;
+    bottom: -0.06rem;
+    left: 12%;
+    height: 0.18rem;
+    border-radius: 99px;
+    background: var(--primary);
+}
+
+.settings-tab-panel[hidden] {
+    display: none !important;
 }
 
 .settings-section {
@@ -416,17 +489,18 @@ img {
     padding-left: 0.55rem;
     border-left: 0.25rem solid var(--primary);
     color: var(--deep-text);
-    font-size: 1rem;
+    font-size: 1.15rem;
     font-weight: 700;
 }
 
+/* 博客同款：圆形重置按钮紧邻分区标题 */
 .settings-section-title button {
     display: grid;
     place-items: center;
-    width: 2rem;
-    height: 2rem;
-    margin-left: auto;
-    border-radius: 0.5rem;
+    width: 1.9rem;
+    height: 1.9rem;
+    margin-left: 0.15rem;
+    border-radius: 50%;
     background: color-mix(in srgb, var(--btn-bg) 82%, transparent);
     color: var(--primary);
 }
@@ -1260,4 +1334,251 @@ body.jayson-drawer-open { overflow: hidden; }
     .brand { padding-inline: .15rem; }
     .nav-actions { gap: 0; }
     .nav-actions .icon-button { width: 2.2rem; }
+}
+
+/* --------------------------------------------------------------------------
+   11. 博客 DisplaySettings 补充控件（分段按钮 / 数值滑块 / 樱花特效）
+   -------------------------------------------------------------------------- */
+
+.settings-choice-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.55rem;
+}
+
+.settings-choice-grid.wallpaper-choice-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.settings-choice-grid button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 3rem;
+    padding: 0.55rem 0.6rem;
+    border-radius: 0.62rem;
+    background: color-mix(in srgb, var(--btn-bg) 66%, transparent);
+    color: var(--primary);
+    font-size: 0.9rem;
+    font-weight: 650;
+    transition: background 0.18s, color 0.18s;
+}
+
+.settings-choice-grid button:hover,
+.settings-choice-grid button.selected {
+    background: color-mix(in srgb, var(--primary) 24%, transparent);
+    color: var(--deep-text);
+}
+
+.settings-range {
+    padding: 0.58rem 0.65rem;
+    border-radius: 0.6rem;
+    background: color-mix(in srgb, var(--btn-bg) 66%, transparent);
+}
+
+.settings-range[hidden] {
+    display: none !important;
+}
+
+.settings-range label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    color: var(--muted-text);
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+.settings-range output {
+    color: var(--primary);
+    font-weight: 750;
+}
+
+.settings-range input {
+    width: 100%;
+    margin-top: 0.3rem;
+    accent-color: var(--primary);
+}
+
+/* 樱花特效：轻柔飘落花瓣（尊重 prefers-reduced-motion） */
+.sakura-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.sakura-layer i {
+    position: absolute;
+    top: -8%;
+    display: block;
+    height: 0.9rem;
+    border-radius: 60% 40% 55% 45% / 55% 55% 45% 45%;
+    background: linear-gradient(140deg, #ffd7e6, #fcaecb 62%, #f392b7);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 0.06);
+    animation: jayson-sakura-fall linear infinite;
+    will-change: transform;
+}
+
+@keyframes jayson-sakura-fall {
+    0% { transform: translate3d(0, -10vh, 0) rotate(0deg); }
+    50% { transform: translate3d(7vw, 52vh, 0) rotate(180deg); }
+    100% { transform: translate3d(-4vw, 115vh, 0) rotate(360deg); }
+}
+
+/* 卡片样式（对齐博客 .card-enhanced / .card-follow-theme） */
+.card-enhanced .card,
+.card-enhanced .pf-v5-c-card {
+    border-color: color-mix(in srgb, var(--primary) 22%, var(--line));
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.08);
+}
+
+.card-follow-theme .card {
+    background: color-mix(in srgb, var(--card-bg) 88%, var(--primary) 12%);
+}
+
+.card-follow-theme .pf-v5-c-card {
+    background: color-mix(in srgb, var(--subcard-bg, var(--card-bg-solid)) 88%, var(--primary) 12%);
+}
+
+/* 壁纸模式：全屏 / 关闭（对齐博客 .wallpaper-full / .wallpaper-none） */
+.wallpaper-full .hero {
+    position: relative;
+    inset: auto;
+    z-index: 0;
+    width: 100%;
+    height: 100vh;
+    min-height: 100vh;
+    margin-top: calc(var(--navbar-height) * -1);
+}
+
+.wallpaper-full .hero::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    background: linear-gradient(to bottom, transparent 72%, color-mix(in srgb, var(--page-bg) 22%, transparent) 88%, var(--page-bg) 100%);
+}
+
+.wallpaper-full .hero-image { background-position: center center; }
+
+.wallpaper-full .hero-scrim {
+    background: linear-gradient(to bottom, rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.16) 54%, transparent 82%);
+}
+
+.wallpaper-full .site-grid { margin-top: 0; }
+.wallpaper-full .hero-waves { bottom: 0; }
+
+.wallpaper-none .hero { display: none; }
+
+.wallpaper-none .navbar,
+.wallpaper-none .top-row { position: relative; }
+
+.wallpaper-none .site-grid { margin-top: 1rem; }
+
+.wallpaper-none .site-shell { background: var(--page-bg); }
+
+/* 渐隐背景开关关闭时，头图与内容之间的过渡遮罩减弱 */
+.gradient-disabled .hero-scrim {
+    background: linear-gradient(to bottom, rgb(0 0 0 / 0.28), rgb(0 0 0 / 0.3));
+}
+
+.gradient-disabled .hero::after { display: none; }
+
+@media (max-width: 767px) {
+    .wallpaper-full .hero {
+        height: 100svh;
+        min-height: 34rem;
+        margin-top: -4.5rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .sakura-layer { display: none; }
+}
+
+/* --------------------------------------------------------------------------
+   12. 账号中心顶栏：头像 + 昵称合并为博客同款 .account-entry
+   -------------------------------------------------------------------------- */
+
+body[data-page-id="account"] .pf-v5-c-masthead button.pf-v5-c-menu-toggle:not(.pf-m-plain),
+body[data-page-id="account"] .jayson-account-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+    min-height: 2.5rem;
+    max-width: min(13rem, 52vw);
+    padding: 0.25rem 0.55rem 0.25rem 0.3rem;
+    border: 1px solid transparent;
+    border-radius: 0.62rem;
+    background: transparent;
+    color: var(--muted-text);
+    font-size: 0.82rem;
+    font-weight: 700;
+    box-shadow: none;
+}
+
+body[data-page-id="account"] .pf-v5-c-masthead button.pf-v5-c-menu-toggle:not(.pf-m-plain)::before,
+body[data-page-id="account"] .pf-v5-c-masthead button.pf-v5-c-menu-toggle:not(.pf-m-plain)::after {
+    display: none;
+    border: 0;
+}
+
+body[data-page-id="account"] .pf-v5-c-masthead button.pf-v5-c-menu-toggle:not(.pf-m-plain):hover,
+body[data-page-id="account"] .pf-v5-c-masthead button.pf-v5-c-menu-toggle:not(.pf-m-plain).pf-m-expanded,
+body[data-page-id="account"] .jayson-account-entry:hover,
+body[data-page-id="account"] .jayson-account-entry.pf-m-expanded {
+    border-color: var(--line);
+    background: var(--btn-bg);
+    color: var(--primary);
+}
+
+/* 圆形头像贴在昵称左侧，尺寸与博客 28px 对齐 */
+body[data-page-id="account"] .jayson-masthead-avatar {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+}
+
+body[data-page-id="account"] .jayson-masthead-avatar :is(img, .pf-v5-c-avatar) {
+    width: 1.75rem;
+    height: 1.75rem;
+    min-width: 1.75rem;
+    border-radius: 50%;
+    object-fit: cover;
+    font-size: 0.72rem;
+    background: var(--btn-bg);
+}
+
+/* 独立的头像项已合并进按钮，隐藏多余占位 */
+body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-toolbar__item[hidden] {
+    display: none !important;
+}
+
+body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle__text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle__icon,
+body[data-page-id="account"] .pf-v5-c-masthead .pf-v5-c-menu-toggle__controls {
+    margin-inline-start: 0.15rem;
+    flex: 0 0 auto;
+}
+
+@media (max-width: 560px) {
+    body[data-page-id="account"] .jayson-account-entry .pf-v5-c-menu-toggle__text {
+        display: none;
+    }
+
+    body[data-page-id="account"] .jayson-account-entry {
+        padding-inline: 0.3rem;
+        min-width: 2.5rem;
+        justify-content: center;
+    }
 }
