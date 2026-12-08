@@ -52,8 +52,9 @@
     </#if>
     <#if authenticationSession??>
         <script type="module">
-            import { checkCookiesAndSetTimer } from "${url.resourcesPath}/js/authChecker.js";
-            checkCookiesAndSetTimer("${authenticationSession.authSessionId}", "${authenticationSession.tabId}", "${url.ssoLoginInOtherTabsUrl}");
+            import { startSessionPolling, checkAuthSession } from "${url.resourcesPath}/js/authChecker.js";
+            startSessionPolling("${url.ssoLoginInOtherTabsUrl}");
+            <#if authenticationSession.authSessionIdHash??>checkAuthSession("${authenticationSession.authSessionIdHash}");</#if>
         </script>
     </#if>
 </head>
