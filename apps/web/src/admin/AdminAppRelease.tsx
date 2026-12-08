@@ -69,12 +69,24 @@ export type DriveApkFile = {
   createdAt: string;
 };
 
+type GithubSyncStatus = {
+  repo: string;
+  webhookConfigured: boolean;
+  autoSyncMinutes: number;
+  syncing: boolean;
+  lastSyncAt: string | null;
+  lastSyncOutcome: "idle" | "synced" | "up_to_date" | "error";
+  lastSyncMessage: string;
+  lastSyncedVersion: string | null;
+};
+
 type ReleaseResponse = {
   release: AppScheduleRelease | null;
   releases?: AppScheduleRelease[];
   apkFiles: DriveApkFile[];
   allDriveFiles: DriveApkFile[];
   publicOrigin: string;
+  githubSync?: GithubSyncStatus;
 };
 
 function authHeaders() {
@@ -192,6 +204,11 @@ export default function AdminAppRelease() {
   const [allFiles, setAllFiles] = useState<DriveApkFile[]>([]);
   const [publicOrigin, setPublicOrigin] = useState("https://files.fjayson.com");
   const [copiedKey, setCopiedKey] = useState("");
+  const [githubSync, setGithubSync] = useState<GithubSyncStatus | null>(null);
+  const [syncingGithub, setSyncingGithub] = useState(false);
+  const [syncTagInput, setSyncTagInput] = useState("");
+  const [syncForceResync, setSyncForceResync] = useState(false);
+  const [syncForceUpdate, setSyncForceUpdate] = useState(false);
 
   // Form State
   const [versionName, setVersionName] = useState("");
@@ -227,6 +244,7 @@ export default function AdminAppRelease() {
       setApkFiles(data.apkFiles || []);
       setAllFiles(data.allDriveFiles || []);
       setPublicOrigin(data.publicOrigin || "https://files.fjayson.com");
+      if (data.githubSync) setGithubSync(data.githubSync);
 
       const release = data.release;
       if (release && !prefilledRef.current) {
@@ -587,6 +605,48 @@ export default function AdminAppRelease() {
     }
   };
 
+  const handleSyncFromGithub = async () => {
+    if (syncingGithub) return;
+    setSyncingGithub(true);
+    setMessage("正在从 GitHub Releases 拉取最新安装包并写入网盘，请稍候（通常需要 5-20 秒）...");
+    setMessageType("info");
+    try {
+      const payload: Record<string, unknown> = {
+        force: syncForceResync,
+      };
+      if (syncTagInput.trim()) payload.tag = syncTagInput.trim();
+      if (syncForceUpdate) payload.forceUpdate = true;
+
+      const res = await apiRequest<{
+        synced: boolean;
+        skipped: boolean;
+        message: string;
+        release: AppScheduleRelease;
+        releases: AppScheduleRelease[];
+        githubSync: GithubSyncStatus;
+      }>("/api/admin/app-releases/schedule/sync-github", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      setRelease(res.release);
+      setReleases(res.releases || []);
+      setGithubSync(res.githubSync);
+      setMessage(res.message);
+      setMessageType(res.synced ? "success" : "info");
+      if (res.synced) {
+        setSyncTagInput("");
+        setSyncForceResync(false);
+        await loadData();
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "从 GitHub 同步失败，请稍后重试。");
+      setMessageType("error");
+    } finally {
+      setSyncingGithub(false);
+    }
+  };
+
   // [360] 客户端真正请求的是 API 服务（VITE_API_ORIGIN），复制出去的地址必须与之一致；
   // 未配置时才回退到当前页面域（开发同源部署的场景）。
   const apiBase = API_ORIGIN || window.location.origin;
@@ -624,6 +684,75 @@ export default function AdminAppRelease() {
           <span style={{ fontWeight: 500, fontSize: "0.92rem" }}>{message}</span>
         </div>
       ) : null}
+
+      {/* 从 GitHub Releases 自动拉取并发布 */}
+      <section className="fa-panel" style={{ marginBottom: "1.25rem" }}>
+        <div className="fa-panel-head">
+          <div>
+            <div className="fa-panel-title">
+              <Download size={18} />
+              <h2>从 GitHub Releases 自动同步安装包</h2>
+              {githubSync?.webhookConfigured ? (
+                <span style={{ marginLeft: "0.5rem", padding: "0.2rem 0.6rem", borderRadius: "999px", background: "#eff6ff", color: "#2563eb", fontSize: "0.78rem", fontWeight: 600 }}>
+                  CI 自动触发已就绪
+                </span>
+              ) : null}
+            </div>
+            <p>
+              海外服务器直接从 <code>{githubSync?.repo || "F-Jayson/MobileSchedule"}</code> 拉取最新 Release 的全部架构 APK、校验 SHA-256 并自动写入网盘生成国内高速直链
+              {githubSync && githubSync.autoSyncMinutes > 0
+                ? `（同时每 ${Math.round(githubSync.autoSyncMinutes / 60 * 10) / 10} 小时自动巡检一次）`
+                : ""}
+              。
+            </p>
+          </div>
+          <button
+            type="button"
+            className="fa-button fa-button-primary"
+            onClick={() => void handleSyncFromGithub()}
+            disabled={syncingGithub}
+          >
+            <RefreshCw size={15} className={syncingGithub ? "fa-spin" : ""} />
+            {syncingGithub ? "正在从 GitHub 拉取..." : "立即同步 GitHub 最新版"}
+          </button>
+        </div>
+
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.85rem", marginTop: "0.75rem" }}>
+          <input
+            type="text"
+            className="fa-input"
+            value={syncTagInput}
+            onChange={(e) => setSyncTagInput(e.target.value)}
+            placeholder="留空拉取 Latest Release，或填指定 Tag（如 v1.6.0）"
+            style={{ minWidth: "260px", flex: "1 1 260px", maxWidth: "360px" }}
+            disabled={syncingGithub}
+          />
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", fontSize: "0.86rem", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={syncForceResync}
+              onChange={(e) => setSyncForceResync(e.target.checked)}
+              disabled={syncingGithub}
+            />
+            同版本强制重新拉取
+          </label>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", fontSize: "0.86rem", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={syncForceUpdate}
+              onChange={(e) => setSyncForceUpdate(e.target.checked)}
+              disabled={syncingGithub}
+            />
+            标记为强制更新
+          </label>
+        </div>
+
+        {githubSync?.lastSyncAt ? (
+          <div style={{ marginTop: "0.75rem", fontSize: "0.82rem", color: "var(--fa-muted, #64748b)" }}>
+            最近同步：{dateText(githubSync.lastSyncAt)} · {githubSync.lastSyncMessage || githubSync.lastSyncOutcome}
+          </div>
+        ) : null}
+      </section>
 
       {/* 当前发布状态卡片 */}
       <section className="fa-panel">

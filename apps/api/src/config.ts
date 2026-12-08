@@ -16,6 +16,13 @@ function numberFromEnv(value: string | undefined, fallback: number) {
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function nonNegativeNumberFromEnv(value: string | undefined, fallback: number) {
+	const trimmed = value?.trim();
+	if (!trimmed) return fallback;
+	const parsed = Number(trimmed);
+	return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
 function booleanFromEnv(value: string | undefined, fallback = false) {
 	const normalized = value?.trim().toLowerCase();
 	if (!normalized) return fallback;
@@ -140,6 +147,12 @@ export const config = {
 			token: process.env.WORKER_STORAGE_TOKEN?.trim() || "",
 			keepLocalCopy: booleanFromEnv(process.env.WORKER_KEEP_LOCAL_COPY),
 		},
+	},
+	scheduleReleaseSync: {
+		githubRepo: (process.env.SCHEDULE_RELEASE_GITHUB_REPO?.trim() || "F-Jayson/MobileSchedule").replace(/^\/+|\/+$/gu, ""),
+		githubToken: (process.env.SCHEDULE_RELEASE_GITHUB_TOKEN ?? process.env.GITHUB_TOKEN ?? "").trim(),
+		syncToken: (process.env.SCHEDULE_RELEASE_SYNC_TOKEN ?? "").trim(),
+		autoSyncMinutes: nonNegativeNumberFromEnv(process.env.SCHEDULE_RELEASE_AUTO_SYNC_MINUTES, 360),
 	},
 };
 

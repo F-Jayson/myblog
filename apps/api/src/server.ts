@@ -54,6 +54,11 @@ import {
 } from "./driveStore.js";
 import { createWebDavRouter, DRIVE_DAV_MOUNT } from "./webdav.js";
 import { config } from "./config.js";
+import {
+	getScheduleGithubSyncStatus,
+	syncScheduleReleaseFromGithub,
+	verifySyncToken,
+} from "./scheduleReleaseSync.js";
 import { deletePublicFile, deleteUserSpaceFile, getR2ObjectStream, isR2Configured, savePublicFile, saveUserSpaceFile } from "./storage.js";
 import { pool } from "./db.js";
 import { getDatabaseStatus, pingDatabase } from "./db.js";
@@ -4116,7 +4121,73 @@ app.get("/api/admin/app-releases/schedule", requireAdmin, async (req: RequestWit
 			apkFiles,
 			allDriveFiles,
 			publicOrigin,
+			githubSync: getScheduleGithubSyncStatus(),
 		});
+	} catch (error) { next(error); }
+});
+
+const syncScheduleGithubInput = z.object({
+	tag: z.string().trim().max(64).optional(),
+	force: z.boolean().optional(),
+	forceUpdate: z.boolean().optional(),
+	versionCode: z.number().int().positive().max(2_000_000_000).optional(),
+}).default({});
+
+// 管理接口：管理员在后台一键从 GitHub Releases 拉取最新课表 APK 到网盘并发布
+app.post("/api/admin/app-releases/schedule/sync-github", requireAdmin, async (req: RequestWithAdmin, res, next) => {
+	try {
+		if (!req.adminUser) { res.status(401).json({ error: "登录状态已失效，请重新登录" }); return; }
+		const input = syncScheduleGithubInput.parse(req.body ?? {});
+		const publicOrigin = config.filesPublicOrigin || `${req.protocol}://${req.get("host") ?? ""}`;
+		const result = await syncScheduleReleaseFromGithub({
+			adminDriveRoot,
+			publicOrigin,
+			ownerAdmin: { id: req.adminUser.id, username: req.adminUser.username },
+			getReleasesList: getScheduleReleasesList,
+			saveReleases: async (updatedList, active) => {
+				await saveSiteSetting("app_releases_schedule", updatedList);
+				await saveSiteSetting("app_release_schedule", active);
+			},
+			tag: input.tag,
+			force: Boolean(input.force),
+			forceUpdate: input.forceUpdate,
+			versionCode: input.versionCode ?? null,
+		});
+		res.status(result.synced ? 201 : 200).json(result);
+	} catch (error) { next(error); }
+});
+
+// 自动化接口：供 GitHub Actions Release 完成后携带密钥自动触发拉取并发布
+app.post("/api/app/schedule/sync-github", async (req, res, next) => {
+	try {
+		const expectedToken = config.scheduleReleaseSync.syncToken;
+		if (!expectedToken) {
+			res.status(503).json({ error: "未配置 SCHEDULE_RELEASE_SYNC_TOKEN，自动同步回调未启用" });
+			return;
+		}
+		const authHeader = req.get("authorization") ?? "";
+		const bearer = /^Bearer\s+(.+)$/iu.exec(authHeader)?.[1] ?? "";
+		const headerToken = req.get("x-sync-token") ?? "";
+		if (!verifySyncToken(bearer || headerToken, expectedToken)) {
+			res.status(401).json({ error: "同步密钥校验失败" });
+			return;
+		}
+		const input = syncScheduleGithubInput.parse(req.body ?? {});
+		const publicOrigin = config.filesPublicOrigin || `${req.protocol}://${req.get("host") ?? ""}`;
+		const result = await syncScheduleReleaseFromGithub({
+			adminDriveRoot,
+			publicOrigin,
+			getReleasesList: getScheduleReleasesList,
+			saveReleases: async (updatedList, active) => {
+				await saveSiteSetting("app_releases_schedule", updatedList);
+				await saveSiteSetting("app_release_schedule", active);
+			},
+			tag: input.tag,
+			force: Boolean(input.force),
+			forceUpdate: input.forceUpdate,
+			versionCode: input.versionCode ?? null,
+		});
+		res.status(result.synced ? 201 : 200).json(result);
 	} catch (error) { next(error); }
 });
 
@@ -4291,6 +4362,30 @@ const server = app.listen(config.port, config.host, () => {
 	const displayHost = config.host.includes(":") ? `[${config.host}]` : config.host;
 	console.log(`Jayson's Blog API listening on http://${displayHost}:${config.port}`);
 	warmIpLocation();
+
+	const autoSyncMinutes = config.scheduleReleaseSync.autoSyncMinutes;
+	if (autoSyncMinutes > 0 && config.filesPublicOrigin) {
+		const runAutoSync = () => {
+			void syncScheduleReleaseFromGithub({
+				adminDriveRoot,
+				publicOrigin: config.filesPublicOrigin,
+				getReleasesList: getScheduleReleasesList,
+				saveReleases: async (updatedList, active) => {
+					await saveSiteSetting("app_releases_schedule", updatedList);
+					await saveSiteSetting("app_release_schedule", active);
+				},
+			}).then((result) => {
+				if (result.synced) {
+					console.log(`[schedule-release-sync] ${result.message}`);
+				}
+			}).catch((error: unknown) => {
+				const reason = error instanceof Error ? error.message : String(error);
+				console.warn(`[schedule-release-sync] 定时检查 GitHub Releases 未同步：${reason}`);
+			});
+		};
+		setTimeout(runAutoSync, 90_000).unref();
+		setInterval(runAutoSync, autoSyncMinutes * 60_000).unref();
+	}
 });
 server.requestTimeout = 2 * 60 * 60 * 1000;
 server.timeout = 0;
