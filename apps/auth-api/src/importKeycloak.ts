@@ -24,6 +24,7 @@ type KeycloakCredential = {
 	salt?: string;
 	hashIterations?: number;
 	digestAlgorithm?: string;
+	additionalParameters?: Record<string, string[] | string>;
 	value?: string;
 };
 
@@ -81,6 +82,22 @@ function convertCredential(credentials: KeycloakCredential[] | undefined) {
 	if (!credential) return null;
 	if (credential.hashedSaltedValue && credential.salt) {
 		const algorithm = (credential.algorithm ?? "pbkdf2-sha256").toLowerCase();
+		if (algorithm === "argon2" || algorithm.startsWith("argon2")) {
+			const param = (key: string, fallback: string) => {
+				const raw = credential.additionalParameters?.[key];
+				if (typeof raw === "string") return raw;
+				if (Array.isArray(raw) && typeof raw[0] === "string") return raw[0];
+				return fallback;
+			};
+			const rawType = param("type", "id").toLowerCase();
+			const variant = rawType === "i" ? "argon2i" : rawType === "d" ? "argon2d" : "argon2id";
+			const rawVer = param("version", "1.3");
+			const version = rawVer === "1.0" || rawVer === "16" ? 16 : 19;
+			const memory = Number(param("memory", "7168")) || 7168;
+			const parallelism = Number(param("parallelism", "1")) || 1;
+			const iterations = credential.hashIterations ?? 5;
+			return `$${variant}$v=${version}$m=${memory},t=${iterations},p=${parallelism}$${credential.salt}$${credential.hashedSaltedValue}`;
+		}
 		const digest = algorithm.includes("sha512") ? "sha512" : "sha256";
 		// Keycloak 的 digestAlgorithm 可能单独覆盖；只有明确写 sha512 才改。
 		const declared = (credential.digestAlgorithm ?? "").toLowerCase();

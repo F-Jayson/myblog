@@ -68,6 +68,9 @@ importers:
 
   apps/auth-api:
     dependencies:
+      '@noble/hashes':
+        specifier: ^2.5.0
+        version: 2.5.0
       cors:
         specifier: ^2.8.5
         version: 2.8.6
@@ -881,6 +884,10 @@ packages:
     cpu: [x64]
     os: [linux]
     libc: [glibc]
+
+  '@noble/hashes@2.5.0':
+    resolution: {integrity: sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==}
+    engines: {node: '>= 20.19.0'}
 
   '@rollup/rollup-android-arm-eabi@4.62.4':
     resolution: {integrity: sha512-RrPokAb7dmbxFoeO3TloqHyOjgye8RkBhSqmp4aJMIex4c9r46ZstPnleDQOq1t46VOVjwIuwNogIqbodV1Vvg==}
@@ -2776,6 +2783,8 @@ snapshots:
 
   '@napi-rs/lzma-linux-x64-gnu@1.5.1':
     optional: true
+
+  '@noble/hashes@2.5.0': {}
 
   '@rollup/rollup-android-arm-eabi@4.62.4':
     optional: true

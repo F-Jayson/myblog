@@ -359,3 +359,18 @@ test("constantTimeEqual 对不同长度也不抛异常", () => {
 	assert.equal(constantTimeEqual("", ""), true);
 	assert.equal(constantTimeEqual(Buffer.from("x"), "x"), true);
 });
+
+test("Keycloak 26 Argon2id (m=7168,t=5,p=1) 哈希可校验并要求透明升级", async () => {
+	const { argon2idAsync } = await import("@noble/hashes/argon2.js");
+	const salt = Buffer.from("0123456789abcdef", "utf8");
+	const derived = await argon2idAsync(Buffer.from("KeycloakArgon2#2026", "utf8"), salt, {
+		t: 5,
+		m: 7168,
+		p: 1,
+		version: 0x13,
+		dkLen: 32,
+	});
+	const phc = `$argon2id$v=19$m=7168,t=5,p=1$${salt.toString("base64")}$${Buffer.from(derived).toString("base64")}`;
+	assert.deepEqual(await verifyPassword("KeycloakArgon2#2026", phc), { ok: true, needsRehash: true });
+	assert.deepEqual(await verifyPassword("WrongPassword", phc), { ok: false });
+});

@@ -14,6 +14,7 @@ import {
 	type KeyObject,
 } from "node:crypto";
 import { promisify } from "node:util";
+import { argon2dAsync, argon2iAsync, argon2idAsync } from "@noble/hashes/argon2.js";
 
 const scryptAsync = promisify(scryptCallback) as (
 	password: string | Buffer,
@@ -95,7 +96,8 @@ export async function hashPassword(password: string): Promise<string> {
 
 type ParsedHash =
 	| { kind: "scrypt"; N: number; r: number; p: number; salt: Buffer; hash: Buffer }
-	| { kind: "keycloak-pbkdf2"; digest: "sha256" | "sha512"; iterations: number; salt: Buffer; hash: Buffer };
+	| { kind: "keycloak-pbkdf2"; digest: "sha256" | "sha512"; iterations: number; salt: Buffer; hash: Buffer }
+	| { kind: "argon2"; variant: "id" | "i" | "d"; version: number; m: number; t: number; p: number; salt: Buffer; hash: Buffer };
 
 function decodeBase64Loose(value: string) {
 	const normalized = value.replace(/-/gu, "+").replace(/_/gu, "/").replace(/=+$/u, "");
@@ -166,6 +168,55 @@ function parseStoredHash(stored: string): ParsedHash | null {
 		}
 	}
 
+	// 标准 PHC Argon2 形式（Keycloak 26 默认 Argon2id v1.3）：
+	// $argon2id$v=19$m=7168,t=5,p=1$<salt_b64>$<hash_b64>
+	if (parts[0] === "" && (parts[1] === "argon2id" || parts[1] === "argon2i" || parts[1] === "argon2d")) {
+		const variant = parts[1].slice("argon2".length) as "id" | "i" | "d";
+		let version = 0x13;
+		let paramStr = "";
+		let rawSalt = "";
+		let rawHash = "";
+		if (parts.length === 6 && parts[2]?.startsWith("v=")) {
+			version = Number(parts[2].slice(2));
+			paramStr = parts[3] ?? "";
+			rawSalt = parts[4] ?? "";
+			rawHash = parts[5] ?? "";
+		} else if (parts.length === 5) {
+			paramStr = parts[2] ?? "";
+			rawSalt = parts[3] ?? "";
+			rawHash = parts[4] ?? "";
+		} else {
+			return null;
+		}
+		if (version !== 0x10 && version !== 0x13) return null;
+		const params = new Map<string, number>();
+		for (const pair of paramStr.split(",")) {
+			const [k, v] = pair.split("=");
+			if (!k || !v) return null;
+			const num = Number(v);
+			if (!Number.isInteger(num) || num <= 0) return null;
+			params.set(k, num);
+		}
+		const m = params.get("m") ?? 0;
+		const t = params.get("t") ?? 0;
+		const p = params.get("p") ?? 0;
+		if (m < 8 || m > 262_144 || t < 1 || t > 100 || p < 1 || p > 16) return null;
+		try {
+			return {
+				kind: "argon2",
+				variant,
+				version,
+				m,
+				t,
+				p,
+				salt: decodeBase64Loose(rawSalt),
+				hash: decodeBase64Loose(rawHash),
+			};
+		} catch {
+			return null;
+		}
+	}
+
 	return null;
 }
 
@@ -189,6 +240,19 @@ export async function verifyPassword(password: string, stored: string): Promise<
 			});
 			if (derived.length !== parsed.hash.length) return { ok: false };
 			return timingSafeEqual(derived, parsed.hash) ? { ok: true, needsRehash: false } : { ok: false };
+		}
+		if (parsed.kind === "argon2") {
+			const fn = parsed.variant === "id" ? argon2idAsync : parsed.variant === "i" ? argon2iAsync : argon2dAsync;
+			const derived = await fn(Buffer.from(password, "utf8"), parsed.salt, {
+				t: parsed.t,
+				m: parsed.m,
+				p: parsed.p,
+				version: parsed.version,
+				dkLen: parsed.hash.length,
+			});
+			if (derived.length !== parsed.hash.length) return { ok: false };
+			// Argon2 校验通过后同样透明升级为原生 scrypt，后续完全零外部依赖。
+			return timingSafeEqual(Buffer.from(derived), parsed.hash) ? { ok: true, needsRehash: true } : { ok: false };
 		}
 		// Keycloak 的 PBKDF2 直接对原始 UTF-8 字节做派生，没有 NFKC 归一化步骤；
 		// 这里必须用原串，否则含全角/组合字符的旧密码会校验失败。
