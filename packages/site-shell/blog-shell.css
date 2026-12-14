@@ -50,8 +50,10 @@
 		--deep-text: oklch(0.25 0.02 var(--hue));
 	}
 	:root.dark {
+		color: rgb(255 255 255 / 0.88);
 		background: oklch(0.16 0.014 var(--hue));
 		--page-bg: oklch(0.16 0.014 var(--hue));
+		--deep-text: rgb(255 255 255 / 0.92);
 		--card-bg-solid: oklch(0.23 0.015 var(--hue));
 		--btn-bg: oklch(0.33 0.035 var(--hue));
 		--btn-hover: oklch(0.38 0.04 var(--hue));

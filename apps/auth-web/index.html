@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#e9f1ed" />
+    <meta name="description" content="Jayson 统一账号：一次登录，通行博客、课程表与全部自有服务。" />
+    <link rel="icon" type="image/png" href="/images/logo/site-light.png?v=logo-2" data-default-href="/images/logo/site-light.png?v=logo-2" data-default-type="image/png" />
+    <title>Jayson 统一账号</title>
+    <script>
+      /* 首屏同步脚本：在样式表求值前恢复深浅色、色相、卡片样式与壁纸模式，彻底杜绝首屏闪烁 */
+      (function () {
+        try {
+          var read = function (key) {
+            try {
+              return window.localStorage.getItem(key);
+            } catch (error) {
+              return null;
+            }
+          };
+          var root = document.documentElement;
+          var stored = read("site-theme");
+          var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var dark = stored === null ? prefersDark : stored === "dark";
+          root.classList.toggle("dark", dark);
+
+          // 未存过色相时 getItem 返回 null，Number(null) === 0 会误把首屏刷成红色
+          var rawHue = read("site-hue");
+          var hue = rawHue === null || rawHue.trim() === "" ? NaN : Number(rawHue);
+          if (Number.isFinite(hue) && hue >= 0 && hue <= 360) root.style.setProperty("--hue", String(hue));
+
+          var cardBorder = read("site-card-border");
+          if (cardBorder === "true") root.classList.add("card-enhanced");
+          var cardTheme = read("site-card-theme");
+          if (cardTheme === "true") root.classList.add("card-follow-theme");
+
+          var wallpaper = read("site-wallpaper") || "banner";
+          root.dataset.wallpaper = wallpaper;
+
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", dark ? "#080f0c" : "#e9f1ed");
+        } catch (error) {
+          /* 隐私模式或禁用存储时退回样式表默认主题 */
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>本站需要启用 JavaScript 才能正常显示内容。</noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
