@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
 
-import { config } from "../src/config.ts";
+import { config, parseGithubAccelBaseUrls } from "../src/config.ts";
 import {
 	GITHUB_ACCEL_DL_PATH,
 	GithubAccelError,
@@ -21,11 +21,15 @@ import {
 	createTicket,
 	fetchAcceleratorReleases,
 	getAcceleratorStatus,
+	githubAccelRoutesFromBaseUrls,
+	isAcceleratorHealth,
 	parseGithubInput,
+	probeAcceleratorBase,
 	probeDownloadTarget,
 	readAcceleratorRates,
 	requireGithubAccelRate,
 	resetGithubAccelRateLimits,
+	selectAcceleratorRoute,
 	verifyTicket,
 	type GithubResolved,
 	type TicketPayload,
@@ -624,4 +628,106 @@ test("超限时 requireGithubAccelRate 抛 429", () => {
 		assert.ok((error.retryAfterSeconds ?? 0) >= 1, "必须给出 Retry-After 秒数");
 		return true;
 	});
+});
+
+// ---------------------------------------------------------------------------
+// 多线路：配置解析、路由白名单、按线路签发与探测
+// ---------------------------------------------------------------------------
+
+test("GITHUB_ACCEL_BASE_URLS 按逗号或空白切分，去尾斜杠并按 host 去重", () => {
+	assert.deepEqual(
+		parseGithubAccelBaseUrls("https://fast-git.fjayson.com/, https://cdn-fast-git.fjayson.com", undefined),
+		["https://fast-git.fjayson.com", "https://cdn-fast-git.fjayson.com"],
+	);
+	// 换行、制表符与大小写混写也要归一到同一组源站。
+	assert.deepEqual(
+		parseGithubAccelBaseUrls("https://a.example.com\n\thttps://b.example.com https://A.EXAMPLE.com/", undefined),
+		["https://a.example.com", "https://b.example.com"],
+	);
+	// 列表变量未设置或只有空白时回退旧的单地址变量，旧部署不需要改 .env。
+	assert.deepEqual(parseGithubAccelBaseUrls(undefined, "https://fast-git.fjayson.com/"), ["https://fast-git.fjayson.com"]);
+	assert.deepEqual(parseGithubAccelBaseUrls("   ", "https://fast-git.fjayson.com"), ["https://fast-git.fjayson.com"]);
+	assert.deepEqual(parseGithubAccelBaseUrls(undefined, undefined), []);
+});
+
+test("GITHUB_ACCEL_BASE_URLS 拒绝非源站、带凭据与非 http(s) 的写法", () => {
+	const invalid = [
+		"ftp://a.example.com",
+		"https://a.example.com/accel",
+		"https://a.example.com/?x=1",
+		"https://user:pass@a.example.com",
+		"not-a-url",
+	];
+	for (const value of invalid) {
+		assert.throws(() => parseGithubAccelBaseUrls(value, undefined), /GITHUB_ACCEL_BASE_URLS/u, value + " 应被拒绝");
+	}
+});
+
+test("线路 id 用 host，未知线路直接 400 而不是静默回退默认", () => {
+	const routes = githubAccelRoutesFromBaseUrls(["https://fast-git.fjayson.com", "https://cdn-fast-git.fjayson.com/"]);
+	assert.deepEqual(routes, [
+		{ id: "fast-git.fjayson.com", baseUrl: "https://fast-git.fjayson.com" },
+		{ id: "cdn-fast-git.fjayson.com", baseUrl: "https://cdn-fast-git.fjayson.com" },
+	]);
+	// 未指定线路时用第一条；大小写与首尾空白不影响命中。
+	assert.equal(selectAcceleratorRoute(routes).id, "fast-git.fjayson.com");
+	assert.equal(selectAcceleratorRoute(routes, " CDN-Fast-Git.fjayson.com ").id, "cdn-fast-git.fjayson.com");
+	assert.throws(() => selectAcceleratorRoute(routes, "evil.example.com"), (error: unknown) => {
+		assert.ok(error instanceof GithubAccelError);
+		assert.equal(error.statusCode, 400);
+		assert.equal(error.code, "GITHUB_ACCEL_ROUTE_INVALID");
+		return true;
+	});
+	// 一条线路都没配置时仍是 503，和单线路时期的行为一致。
+	assert.throws(() => selectAcceleratorRoute([], "a"), (error: unknown) => {
+		assert.ok(error instanceof GithubAccelError);
+		assert.equal(error.statusCode, 503);
+		assert.equal(error.code, "GITHUB_ACCEL_NOT_CONFIGURED");
+		return true;
+	});
+});
+
+test("下载短链带上所选线路，且不改变 ticket 的签名格式", () => {
+	const now = 1_700_000_000;
+	const base = buildDownloadTicket(VECTOR_FILE_URL, { now, ttlMinutes: 30, secret: VECTOR_SECRET });
+	const routed = buildDownloadTicket(VECTOR_FILE_URL, { now, ttlMinutes: 30, secret: VECTOR_SECRET, routeId: "cdn-fast-git.fjayson.com" });
+	assert.equal(base.downloadPath.includes("?"), false, "未选线路时短链必须保持原样");
+	assert.equal(routed.downloadPath, base.downloadPath + "?route=cdn-fast-git.fjayson.com");
+	// 线路只在查询串里：ticket 段逐字节一致，节点依旧只验 u/e/k/t。
+	const ticketBody = verifyTicket(base.downloadPath.slice(GITHUB_ACCEL_DL_PATH.length), "file", VECTOR_SECRET, now);
+	assert.equal(ticketBody.ok, true);
+	assert.equal(routed.downloadPath.startsWith(base.downloadPath + "?"), true);
+	assert.equal(routed.expiresAt, base.expiresAt);
+	assert.equal(routed.fileName, base.fileName);
+});
+
+test("健康响应必须像加速节点：ok / version / publicAllowed 齐全才算数", () => {
+	assert.equal(isAcceleratorHealth({ ok: true, version: "1.0.0", publicAllowed: true }), true);
+	// 新域名误路由到课表服务时返回的正是这种 body：ok 为 true，但没有 version。
+	assert.equal(isAcceleratorHealth({ ok: true, service: "fjnu-schedule-server", timestamp: 1_798_293_533_053 }), false);
+	assert.equal(isAcceleratorHealth({ ok: true, version: "", publicAllowed: true }), false);
+	assert.equal(isAcceleratorHealth({ ok: true, version: "1.0.0", publicAllowed: "yes" }), false);
+	assert.equal(isAcceleratorHealth({ ok: false, version: "1.0.0", publicAllowed: true }), false);
+	assert.equal(isAcceleratorHealth(null), false);
+	assert.equal(isAcceleratorHealth([]), false);
+});
+
+test("探测单条线路：健康体才 online，误路由的 200 视为不可用", async () => {
+	const healthy = (async () => new Response(
+		JSON.stringify({ ok: true, version: "1.0.0", publicAllowed: true, guestBytesPerSecond: 10_485_760, memberBytesPerSecond: 104_857_600 }),
+		{ status: 200, headers: { "content-type": "application/json" } },
+	)) as unknown as typeof fetch;
+	assert.deepEqual(await probeAcceleratorBase("https://cdn-fast-git.fjayson.com/", { fetcher: healthy }), {
+		configured: true,
+		online: true,
+		publicAllowed: true,
+		version: "1.0.0",
+		rates: { guest: 10_485_760, member: 104_857_600 },
+	});
+
+	const wrongService = (async () => new Response(JSON.stringify({ ok: true, service: "fjnu-schedule-server" }), { status: 200 })) as unknown as typeof fetch;
+	const wrong = await probeAcceleratorBase("https://cdn-fast-git.fjayson.com", { fetcher: wrongService });
+	assert.equal(wrong.online, false);
+	assert.equal(wrong.publicAllowed, false);
+	assert.equal(wrong.version, null);
 });

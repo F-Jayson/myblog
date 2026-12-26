@@ -125,22 +125,42 @@ ticket  = eyJ1IjoiL28vci5naXQiLCJlIjoxODAwMDAwMDAwLCJrIjoiZ2l0In0.e3b1ec8cf96bc2
 
 | 方法与路径 | 作用 |
 | --- | --- |
-| `GET /api/tools/github/config` | `{ enabled, configured, online, acceleratorBase, publicAllowed, ticketTtlMinutes, rates? }` |
+| `GET /api/tools/github/config` | `{ enabled, configured, online, acceleratorBase, acceleratorRoutes, publicAllowed, ticketTtlMinutes, rates? }` |
 | `POST /api/tools/github/resolve` | body `{ input }`，纯本地解析，见第 5 节 |
 | `GET /api/tools/github/releases?owner=&repo=` | 代理节点 `/api/releases/...`，加 60 秒内存缓存 |
-| `POST /api/tools/github/download` | body `{ url }` → `{ downloadPath, fileName, expiresAt }`；带登录态时签 `member` 档 |
-| `GET /api/tools/github/dl/:ticket` | 校验 ticket 后 `302` 到 `<ACCEL_BASE_URL>/download/<ticket>` |
-| `GET /api/tools/github/probe/:ticket` | 校验 ticket 后由主站 `HEAD` 一次节点，回 `{ ok, status, error?, code? }`，见 §4.2 |
-| `POST /api/tools/github/clone` | body `{ owner, repo }` → `{ cloneUrl, command, insteadOf }`；带登录态时签 `member` 档 |
+| `POST /api/tools/github/download` | body `{ url, route? }` → `{ downloadPath, fileName, expiresAt }`；带登录态时签 `member` 档；指定 `route` 时短链追加 `?route=<线路 id>` |
+| `GET /api/tools/github/dl/:ticket` | 校验 ticket 后 `302` 到 `<所选线路>/download/<ticket>`；线路取 `?route=`，缺省用第一条 |
+| `GET /api/tools/github/probe/:ticket` | 同上选线路，再由主站 `HEAD` 一次节点，回 `{ ok, status, error?, code? }`，见 §4.2 |
+| `POST /api/tools/github/clone` | body `{ owner, repo, route? }` → `{ cloneUrl, command, insteadOf }`；带登录态时签 `member` 档 |
 
-功能开关 `githubAccelEnabled` 控制整页可用性；`GITHUB_ACCEL_BASE_URL` 为空时 `configured=false`，页面显示"加速节点未配置"，不报错。
+功能开关 `githubAccelEnabled` 控制整页可用性；没有任何加速线路时 `configured=false`，页面显示"加速节点未配置"，不报错。
+
+线路可以配一条或多条（例如同一台节点挂两个 CDN 域名）：
+`GITHUB_ACCEL_BASE_URLS` 用逗号或空白分隔，顺序即默认优先级；未设置时回退旧的单地址变量 `GITHUB_ACCEL_BASE_URL`。
+每条都必须是**纯 http(s) 源站**（不带路径、查询、片段或凭据），线路 id 取 `host`。
+`route` 只接受服务端配置里的 id：未知 id 返回 400 `GITHUB_ACCEL_ROUTE_INVALID`，不会回退到默认线路，
+也从不接受客户端传来的任意地址，避免开放重定向与 SSRF。
 
 ```text
-GITHUB_ACCEL_BASE_URL=https://gh.example.com
+# 首选第一条；两条指向同一节点、只是 CDN 不同，浏览器测速后择优
+GITHUB_ACCEL_BASE_URLS=https://gh.example.com,https://cdn-gh.example.com
+# 兼容旧配置：只配一条时仍可直接使用
+# GITHUB_ACCEL_BASE_URL=https://gh.example.com
 GITHUB_ACCEL_SECRET=<与 ACCEL_SECRET 相同>
 GITHUB_ACCEL_TIMEOUT_MS=8000
 GITHUB_ACCEL_TICKET_TTL_MINUTES=30
 ```
+
+线路选择在浏览器侧完成（见 §4.3）：页面并行请求各线路的 `/api/health`，把往返时间最短的一条用于下载与克隆；
+用户也可以固定某条线路，选择保存在 `localStorage`。健康判定要求响应同时含 `ok`、`version`、`publicAllowed`，
+只回 `{"ok":true}` 的其它服务不会被误判成可用节点。
+
+### 4.3 多线路与测速
+
+- 测速只打 `/api/health`（带 `_=` 时间戳绕开 CDN 缓存），`credentials: "omit"`，不向 CDN 暴露主站 Cookie，
+  超时 4 秒；失败线路标记为「不可用」，全部失败时回退到配置里的第一条，不阻塞下载。
+- 自动模式下每次进入页面会重新测速一次；手动选择后测速结果只影响延迟展示，不会改动手动选择。
+- 预检与下载短链都带上同一 `?route=`，否则预检打的线路可能和实际下载的线路不一致。
 
 ### 4.1 档位由谁决定
 

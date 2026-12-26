@@ -24,6 +24,53 @@ export class GithubAccelError extends Error {
 	}
 }
 
+/** 可选的加速线路：id 为规范化 host，baseUrl 必须来自服务端配置的白名单。 */
+export interface GithubAccelRoute {
+	id: string;
+	baseUrl: string;
+}
+
+export function githubAccelRoutesFromBaseUrls(baseUrls: string[]): GithubAccelRoute[] {
+	const routes: GithubAccelRoute[] = [];
+	const seen = new Set<string>();
+	for (const raw of baseUrls) {
+		const baseUrl = raw.trim().replace(/\/+$/u, "");
+		if (!baseUrl) continue;
+		let url: URL;
+		try {
+			url = new URL(baseUrl);
+		} catch {
+			throw new Error(`无效的 GitHub 加速线路地址："${raw}"`);
+		}
+		if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+			throw new Error(`GitHub 加速线路只接受不带路径的 http/https 源站："${raw}"`);
+		}
+		const id = url.host.toLowerCase();
+		if (seen.has(id)) continue;
+		seen.add(id);
+		routes.push({ id, baseUrl: url.origin });
+	}
+	return routes;
+}
+
+export function getAcceleratorRoutes(): GithubAccelRoute[] {
+	return githubAccelRoutesFromBaseUrls(config.githubAccel.baseUrls);
+}
+
+/** 未指定线路时使用配置中的第一条；未知或缺失的线路不会回退，避免静默走错线路。 */
+export function selectAcceleratorRoute(routes: GithubAccelRoute[], routeId?: string): GithubAccelRoute {
+	if (routes.length === 0) throw new GithubAccelError("GitHub 加速节点未配置，请联系站点管理员", 503, "GITHUB_ACCEL_NOT_CONFIGURED");
+	const id = routeId?.trim().toLowerCase();
+	if (!id) return routes[0]!;
+	const route = routes.find((item) => item.id === id);
+	if (!route) throw new GithubAccelError("所选加速线路无效，请刷新页面后重试", 400, "GITHUB_ACCEL_ROUTE_INVALID");
+	return route;
+}
+
+export function requireAcceleratorRoute(routeId?: string): GithubAccelRoute {
+	return selectAcceleratorRoute(getAcceleratorRoutes(), routeId);
+}
+
 /** 与文档第 5 节一字不差：前端按 kind 分支渲染，字段名不要改名。 */
 export type GithubResolved =
 	| { kind: "repo"; owner: string; repo: string; repoUrl: string }
@@ -429,6 +476,8 @@ export interface DownloadTicketOptions {
 	secret?: string;
 	/** 速率档位：登录用户传 "member"，缺省按游客签发；具体速率由节点决定。 */
 	tier?: TicketTier;
+	/** 线路 id 只放在主站短链的查询串里，不改变 ticket 的签名格式。 */
+	routeId?: string;
 }
 
 /** 签发下载 ticket；返回的 downloadPath 是主站的 302 入口，文件字节不会经过主站。 */
@@ -438,8 +487,9 @@ export function buildDownloadTicket(targetUrl: string, options: DownloadTicketOp
 	const ttlMinutes = options.ttlMinutes ?? config.githubAccel.ticketTtlMinutes;
 	const expiresAt = now + Math.round(ttlMinutes * 60);
 	const ticket = createTicket({ u: url, e: expiresAt, k: "file", t: options.tier ?? "guest" }, options.secret);
+	const routeQuery = options.routeId ? "?route=" + encodeURIComponent(options.routeId) : "";
 	return {
-		downloadPath: GITHUB_ACCEL_DL_PATH + ticket,
+		downloadPath: GITHUB_ACCEL_DL_PATH + ticket + routeQuery,
 		fileName: fileNameFromUrl(url),
 		expiresAt: new Date(expiresAt * 1000).toISOString(),
 	};
@@ -585,7 +635,7 @@ const RELEASES_CACHE_ENTRIES = 128;
 const MAX_ASSETS_PER_RELEASE = 40;
 const MAX_RELEASES = 20;
 
-let statusCache: { at: number; value: AcceleratorStatus } | null = null;
+let statusCache: { key: string; at: number; value: AcceleratorStatus } | null = null;
 const releasesCache = new Map<string, { at: number; value: GithubAccelReleases }>();
 
 const OFFLINE_STATUS: AcceleratorStatus = { configured: true, online: false, publicAllowed: false, version: null };
@@ -623,21 +673,39 @@ export function readAcceleratorRates(body: unknown): AccelRates | undefined {
 	return { guest, member };
 }
 
-async function probeAccelerator(): Promise<AcceleratorStatus> {
-	const base = config.githubAccel.baseUrl;
-	if (!base) return { configured: false, online: false, publicAllowed: false, version: null };
+/**
+ * 节点健康响应必须同时带 ok、version、publicAllowed。
+ * 只检查 HTTP 200 或 ok:true 会把误路由到其他服务的响应误判为可用。
+ */
+export function isAcceleratorHealth(body: unknown): body is { ok: true; version: string; publicAllowed: boolean } {
+	if (!isRecord(body)) return false;
+	return body.ok === true
+		&& typeof body.version === "string"
+		&& body.version.trim().length > 0
+		&& typeof body.publicAllowed === "boolean";
+}
+
+export interface AcceleratorProbeOptions {
+	fetcher?: typeof fetch;
+	timeoutMs?: number;
+}
+
+export async function probeAcceleratorBase(baseUrl: string, options: AcceleratorProbeOptions = {}): Promise<AcceleratorStatus> {
+	const base = baseUrl.replace(/\/+$/u, "");
+	if (!base) return OFFLINE_STATUS;
 	try {
-		const response = await fetch(base + "/api/health", { signal: AbortSignal.timeout(config.githubAccel.timeoutMs) });
+		const response = await (options.fetcher ?? fetch)(base + "/api/health", {
+			signal: AbortSignal.timeout(options.timeoutMs ?? config.githubAccel.timeoutMs),
+		});
 		if (!response.ok) return OFFLINE_STATUS;
 		const body: unknown = await response.json().catch(() => null);
-		const record = isRecord(body) ? body : {};
-		const rates = readAcceleratorRates(record);
+		if (!isAcceleratorHealth(body)) return OFFLINE_STATUS;
+		const rates = readAcceleratorRates(body);
 		return {
 			configured: true,
-			// 读到 200 已经证明链路通，只有节点明确写 ok:false 才算下线。
-			online: record.ok !== false,
-			publicAllowed: record.publicAllowed === true,
-			version: typeof record.version === "string" ? record.version : null,
+			online: true,
+			publicAllowed: body.publicAllowed,
+			version: body.version,
 			// 节点还没升级时不带这两个字段，这里保持整段缺省。
 			...(rates ? { rates } : {}),
 		};
@@ -646,15 +714,24 @@ async function probeAccelerator(): Promise<AcceleratorStatus> {
 	}
 }
 
+async function probeAccelerator(): Promise<AcceleratorStatus> {
+	const routes = getAcceleratorRoutes();
+	if (routes.length === 0) return { configured: false, online: false, publicAllowed: false, version: null };
+	const results = await Promise.all(routes.map((route) => probeAcceleratorBase(route.baseUrl)));
+	return results.find((status) => status.online) ?? OFFLINE_STATUS;
+}
+
 export async function getAcceleratorStatus(now = Date.now()): Promise<AcceleratorStatus> {
-	if (!config.githubAccel.baseUrl) return { configured: false, online: false, publicAllowed: false, version: null };
+	const routes = getAcceleratorRoutes();
+	if (routes.length === 0) return { configured: false, online: false, publicAllowed: false, version: null };
+	const key = routes.map((route) => route.baseUrl).join("|");
 	const cached = statusCache;
-	if (cached) {
+	if (cached && cached.key === key) {
 		const ttl = cached.value.online ? STATUS_OK_TTL_MS : STATUS_FAIL_TTL_MS;
 		if (now - cached.at < ttl) return cached.value;
 	}
 	const value = await probeAccelerator();
-	statusCache = { at: now, value };
+	statusCache = { key, at: now, value };
 	return value;
 }
 

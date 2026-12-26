@@ -70,6 +70,42 @@ function storageDriverFromEnv(): StorageDriver {
 
 const compilerMaxTimeoutMs = numberFromEnv(process.env.COMPILER_MAX_TIMEOUT_MS, 30_000);
 
+/**
+ * 加速线路按配置顺序排列。GITHUB_ACCEL_BASE_URLS 优先，未设置或为空时兼容旧的单地址变量。
+ * 只接受纯 http(s) 源站，路由标识使用 host，非法配置直接阻止服务带着错误线路启动。
+ */
+export function parseGithubAccelBaseUrls(listValue: string | undefined, singleValue: string | undefined): string[] {
+	const listItems = (listValue ?? "").split(/[\s,]+/u).map((item) => item.trim()).filter(Boolean);
+	const rawItems = listItems.length > 0 ? listItems : [singleValue?.trim() ?? ""];
+	const origins: string[] = [];
+	const seenHosts = new Set<string>();
+	for (const raw of rawItems) {
+		const item = raw.trim();
+		if (!item) continue;
+		let url: URL;
+		try {
+			url = new URL(item);
+		} catch {
+			throw new Error(`GITHUB_ACCEL_BASE_URLS 含无效地址："${item}"`);
+		}
+		if (url.protocol !== "http:" && url.protocol !== "https:") {
+			throw new Error(`GITHUB_ACCEL_BASE_URLS 只支持 http/https 地址："${item}"`);
+		}
+		if (url.username || url.password) {
+			throw new Error("GITHUB_ACCEL_BASE_URLS 不能包含用户名或密码");
+		}
+		if (url.pathname !== "/" || url.search || url.hash) {
+			throw new Error(`GITHUB_ACCEL_BASE_URLS 只接受不带路径、查询或片段的源站地址："${item}"`);
+		}
+		if (seenHosts.has(url.host)) continue;
+		seenHosts.add(url.host);
+		origins.push(url.origin);
+	}
+	return origins;
+}
+
+const githubAccelBaseUrls = parseGithubAccelBaseUrls(process.env.GITHUB_ACCEL_BASE_URLS, process.env.GITHUB_ACCEL_BASE_URL);
+
 export const config = {
 	host: process.env.API_HOST?.trim() || "127.0.0.1",
 	port: numberFromEnv(process.env.API_PORT, 5180),
@@ -104,8 +140,9 @@ export const config = {
 		cpuLimit: process.env.COMPILER_CPU_LIMIT?.trim() || "1",
 	},
 	githubAccel: {
-		// 加速节点地址，留空表示未配置：前端显示"加速节点未配置"，接口回 503 而不是报错
-		baseUrl: (process.env.GITHUB_ACCEL_BASE_URL?.trim() || "").replace(/\/+$/u, ""),
+		// 首条线路作为默认线路，baseUrls 保留完整的可选线路；都为空表示未配置
+		baseUrl: githubAccelBaseUrls[0] ?? "",
+		baseUrls: githubAccelBaseUrls,
 		// 与加速节点的 ACCEL_SECRET 必须是同一个值；两端都配了才能签发出可用 ticket
 		secret: (process.env.GITHUB_ACCEL_SECRET ?? "").trim(),
 		timeoutMs: numberFromEnv(process.env.GITHUB_ACCEL_TIMEOUT_MS, 8_000),

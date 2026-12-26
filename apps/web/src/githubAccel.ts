@@ -8,11 +8,19 @@ export type GithubAccelRates = {
 	member: number;
 };
 
+/** 一条可选加速线路：id 是服务端给出的路由标识（通常为域名 host）。 */
+export type GithubAccelRoute = {
+	id: string;
+	baseUrl: string;
+};
+
 export type GithubAccelConfig = {
 	enabled: boolean;
 	configured: boolean;
 	online: boolean;
 	acceleratorBase: string;
+	/** 按默认优先级排序的可选线路；旧后端只返回 acceleratorBase 时由 api.ts 补成单条。 */
+	routes: GithubAccelRoute[];
 	publicAllowed: boolean;
 	ticketTtlMinutes: number;
 	// 主站从节点的 /api/health 读到的档位速率；节点未升级或主站没下发时整个字段缺省，
@@ -186,10 +194,98 @@ export function githubAccelStatus(config: GithubAccelConfig | null, loadError = 
 	if (loadError) return { tone: "warn", label: "状态未知", detail: loadError };
 	if (!config) return { tone: "off", label: "读取配置中", detail: "正在读取加速节点的配置…" };
 	if (!config.enabled) return { tone: "off", label: "功能已关闭", detail: "站点已关闭 GitHub 加速下载，请联系管理员开启。" };
-	if (!config.configured) return { tone: "off", label: "加速节点未配置", detail: "主站没有设置 GITHUB_ACCEL_BASE_URL，暂时只能解析地址，不能下载。" };
-	if (!config.online) return { tone: "warn", label: "加速节点不可达", detail: "主站访问不到加速节点，请检查域名、443 端口和防火墙。" };
+	if (!config.configured) return { tone: "off", label: "加速节点未配置", detail: "主站没有设置 GITHUB_ACCEL_BASE_URLS（或 GITHUB_ACCEL_BASE_URL），暂时只能解析地址，不能下载。" };
+	if (!config.online) return { tone: "warn", label: "加速节点不可达", detail: "主站访问不到任何加速线路，请检查域名、端口和防火墙。" };
 	const access = config.publicAllowed ? "已开放公开下载" : "仅签名下载";
+	if (config.routes.length > 1) return { tone: "ok", label: "加速节点已就绪", detail: `${config.routes.length} 条加速线路可选 · ${access}` };
 	return { tone: "ok", label: "加速节点已就绪", detail: `${config.acceleratorBase || "加速节点"} · ${access}` };
+}
+
+/** 浏览器端测速结果：只有 ok 为 true 时 latencyMs 才代表有效延迟。 */
+export type GithubRouteProbe = {
+	id: string;
+	ok: boolean;
+	latencyMs?: number;
+	error?: string;
+};
+
+export type GithubRouteProbeOptions = {
+	fetcher?: typeof fetch;
+	timeoutMs?: number;
+	now?: () => number;
+};
+
+export const GITHUB_ACCEL_PROBE_TIMEOUT_MS = 4000;
+
+/** 和主站一致，严格确认响应来自 GitHub 加速节点，而不是同域下返回 ok:true 的其它服务。 */
+export function isGithubAccelHealth(body: unknown): body is { ok: true; version: string; publicAllowed: boolean } {
+	if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+	const record = body as Record<string, unknown>;
+	return record.ok === true
+		&& typeof record.version === "string"
+		&& record.version.trim().length > 0
+		&& typeof record.publicAllowed === "boolean";
+}
+
+/**
+ * 从当前浏览器探测单条线路。延迟包含 DNS、TLS 与请求往返，更接近用户实际访问体验；
+ * 这是粗略排序，不下载文件。请求不带凭据，避免向 CDN 暴露主站 Cookie。
+ */
+export async function probeGithubRoute(route: GithubAccelRoute, options: GithubRouteProbeOptions = {}): Promise<GithubRouteProbe> {
+	const fetcher = options.fetcher ?? fetch;
+	const now = options.now ?? (() => (typeof performance !== "undefined" ? performance.now() : Date.now()));
+	const controller = new AbortController();
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, options.timeoutMs ?? GITHUB_ACCEL_PROBE_TIMEOUT_MS);
+	const startedAt = now();
+	try {
+		const base = route.baseUrl.replace(/\/+$/u, "");
+		const response = await fetcher(base + "/api/health?_=" + Date.now(), {
+			method: "GET",
+			mode: "cors",
+			cache: "no-store",
+			credentials: "omit",
+			redirect: "follow",
+			signal: controller.signal,
+		});
+		if (!response.ok) return { id: route.id, ok: false, error: `HTTP ${response.status}` };
+		let body: unknown;
+		try {
+			body = await response.json();
+		} catch {
+			return { id: route.id, ok: false, error: "响应不是合法 JSON" };
+		}
+		if (!isGithubAccelHealth(body)) return { id: route.id, ok: false, error: "不是 GitHub 加速节点" };
+		const latencyMs = Math.max(0, Math.round(now() - startedAt));
+		return { id: route.id, ok: true, latencyMs };
+	} catch {
+		return { id: route.id, ok: false, error: timedOut ? "请求超时" : "网络不可用" };
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** 并行测速，结果顺序与传入的线路顺序一致。 */
+export async function probeGithubRoutes(routes: GithubAccelRoute[], options: GithubRouteProbeOptions = {}): Promise<GithubRouteProbe[]> {
+	return Promise.all(routes.map((route) => probeGithubRoute(route, options)));
+}
+
+/** 只从成功结果里取延迟最小的线路；平局按配置顺序，全部失败时返回空字符串。 */
+export function chooseFastestGithubRoute(results: GithubRouteProbe[]): string {
+	let fastest: GithubRouteProbe | null = null;
+	for (const result of results) {
+		if (!result.ok || typeof result.latencyMs !== "number" || !Number.isFinite(result.latencyMs) || result.latencyMs < 0) continue;
+		if (!fastest || result.latencyMs < (fastest.latencyMs as number)) fastest = result;
+	}
+	return fastest?.id ?? "";
+}
+
+export function formatGithubLatency(latencyMs: number): string {
+	if (!Number.isFinite(latencyMs) || latencyMs < 0) return "—";
+	return `${Math.round(latencyMs)} ms`;
 }
 
 /** 判别辅助：让调用方在拿到 GithubResolved 后安全地收窄到某个分支。 */

@@ -292,7 +292,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -r 0-99 \
 
 主站不装、不跑任何节点进程，字节流量也不经过它。
 
-### 3.1 追加四个变量
+### 3.1 追加五个变量
 
 `<APP_DIR>/.env` 由 `deploy/manage.sh` 生成并设为 600，手工追加时保留权限：
 
@@ -301,7 +301,10 @@ APP_DIR=/var/www/myblog      # 换成你的实际目录
 sudo tee -a "$APP_DIR/.env" >/dev/null <<'EOF'
 
 # GitHub 下载加速（入口 /tools/github，字节流由另一台节点直传）
-GITHUB_ACCEL_BASE_URL=https://gh.example.com
+# 多条线路用逗号或空白分隔，顺序即默认优先级；同一个节点可以挂多个 CDN 域名
+GITHUB_ACCEL_BASE_URLS=https://gh.example.com,https://cdn-gh.example.com
+# 只配一条线路时也可以继续用旧变量（GITHUB_ACCEL_BASE_URLS 优先）
+# GITHUB_ACCEL_BASE_URL=https://gh.example.com
 GITHUB_ACCEL_SECRET=与节点 ACCEL_SECRET 逐字节相同
 # 可选：请求节点（健康检查、Release 列表）的超时，默认 8000ms
 GITHUB_ACCEL_TIMEOUT_MS=8000
@@ -311,7 +314,10 @@ EOF
 sudo chmod 600 "$APP_DIR/.env"
 ```
 
-`GITHUB_ACCEL_BASE_URL` 只写协议 + 域名 + 可选端口，**不要**带路径或结尾斜杠（代码会自己去掉结尾斜杠，但带 `/download` 这类路径会拼错）。必须是 `https://`：ticket 在 URL 上，明文传输等于把下载权限送人。
+每条线路只写协议 + 域名 + 可选端口，**不要**带路径、查询或凭据（配置解析会直接拒绝，服务不会带着错误线路启动）。
+必须是 `https://`：ticket 在 URL 上，明文传输等于把下载权限送人。
+线路 id 取域名本身（如 `cdn-gh.example.com`），`/api/tools/github/config` 的 `acceleratorRoutes` 会把列表下发给页面，
+页面据此测速择优或让用户手动固定；未知线路 id 一律 400，不会被当成跳转目标。
 
 ### 3.2 生效与验证
 

@@ -2,7 +2,7 @@ import { fallbackPosts, fallbackPostsFor, fallbackSite } from "./data";
 import { getBrowserFingerprint, getCachedFingerprint, getOrCreateDeviceId } from "./fingerprint";
 import { absoluteMediaUrl } from "./media";
 import type { AuthorHeatmap, AuthorProfile, AuthorProfilePayload, ChangelogEntry, ClipboardContentType, CommentRecord, CommentSettings, CompilerRunRequest, CompilerRunResult, EmojiSticker, FeatureSettings, FeedbackSettings, GameLeaderboard, GameScoreResult, GamesHome, ManagedPage, ManagedPageKey, Paginated, Post, PostSummary, PublicUser, SiteData, StorageMigrationRecord, UserClipboard, UserSpaceStats, UserStorageItem } from "./types";
-import type { GithubAccelConfig, GithubAccelRates, GithubCloneInfo, GithubDownloadTicket, GithubRelease, GithubReleaseAsset, GithubResolved } from "./githubAccel";
+import type { GithubAccelConfig, GithubAccelRates, GithubAccelRoute, GithubCloneInfo, GithubDownloadTicket, GithubRelease, GithubReleaseAsset, GithubResolved } from "./githubAccel";
 
 export type PublicResourcePayload = {
 	locked?: boolean;
@@ -902,14 +902,49 @@ function pickRate(record: Record<string, unknown>, keys: string[]): number | und
 	return undefined;
 }
 
+function normalizeGithubRoutes(record: Record<string, unknown> | null): GithubAccelRoute[] {
+	const routes: GithubAccelRoute[] = [];
+	const seen = new Set<string>();
+	const raw = Array.isArray(record?.acceleratorRoutes) ? record.acceleratorRoutes : Array.isArray(record?.routes) ? record.routes : [];
+	for (const entry of raw) {
+		const item = recordOf(entry);
+		if (!item) continue;
+		const baseUrl = pickText(item, ["baseUrl", "url"]);
+		if (!baseUrl) continue;
+		let host = "";
+		try {
+			host = new URL(baseUrl).host.toLowerCase();
+		} catch {
+			continue;
+		}
+		const id = pickText(item, ["id"]) || host;
+		if (!id || seen.has(id)) continue;
+		seen.add(id);
+		routes.push({ id, baseUrl });
+	}
+	if (routes.length > 0) return routes;
+	// 兼容旧后端：只下发 acceleratorBase 时仍可当作单线路使用。
+	const base = record ? pickText(record, ["acceleratorBase", "baseUrl", "base"]) : "";
+	if (!base) return [];
+	let id = base;
+	try {
+		id = new URL(base).host.toLowerCase() || base;
+	} catch {
+		// 保留原字符串作为标识；真正发起请求时由后端/浏览器继续校验。
+	}
+	return [{ id, baseUrl: base }];
+}
+
 function normalizeGithubConfig(payload: unknown): GithubAccelConfig {
 	const record = recordOf(unwrapPayload(payload));
+	const routes = normalizeGithubRoutes(record);
 	return {
 		// 旧版主站不下发该字段时视为开启，与 webdavEnabled 的处理保持一致
 		enabled: record?.enabled !== false,
 		configured: record?.configured === true,
 		online: record?.online === true,
-		acceleratorBase: record ? pickText(record, ["acceleratorBase", "baseUrl", "base"]) : "",
+		acceleratorBase: (record ? pickText(record, ["acceleratorBase", "baseUrl", "base"]) : "") || routes[0]?.baseUrl || "",
+		routes,
 		publicAllowed: record?.publicAllowed === true,
 		ticketTtlMinutes: (record && pickNumber(record, ["ticketTtlMinutes", "ticketTtl"])) || 30,
 		rates: normalizeGithubRates(record),
@@ -1026,8 +1061,10 @@ export async function fetchGithubReleases(owner: string, repo: string): Promise<
 }
 
 /** 签发票据，拿到主站短链；调用方随后用 window.location.assign 交给浏览器。 */
-export async function createGithubDownload(url: string): Promise<GithubDownloadTicket> {
-	return normalizeGithubTicket(await jsonRequest<unknown>("/api/tools/github/download", "POST", { url }));
+export async function createGithubDownload(url: string, routeId?: string): Promise<GithubDownloadTicket> {
+	const body: Record<string, string> = { url };
+	if (routeId) body.route = routeId;
+	return normalizeGithubTicket(await jsonRequest<unknown>("/api/tools/github/download", "POST", body));
 }
 
 // 下载短链与同源预检两条路径一一对应（见 apps/api/src/githubAccel.ts 的
@@ -1059,8 +1096,10 @@ export async function probeGithubDownload(downloadPath: string): Promise<string>
 }
 
 /** 生成 clone 命令与 insteadOf 全局配置。 */
-export async function createGithubClone(owner: string, repo: string): Promise<GithubCloneInfo> {
-	return normalizeGithubClone(await jsonRequest<unknown>("/api/tools/github/clone", "POST", { owner, repo }));
+export async function createGithubClone(owner: string, repo: string, routeId?: string): Promise<GithubCloneInfo> {
+	const body: Record<string, string> = { owner, repo };
+	if (routeId) body.route = routeId;
+	return normalizeGithubClone(await jsonRequest<unknown>("/api/tools/github/clone", "POST", body));
 }
 
 export { USER_TOKEN_KEY };

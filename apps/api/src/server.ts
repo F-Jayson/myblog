@@ -73,9 +73,11 @@ import {
 	configRatesField,
 	fetchAcceleratorReleases,
 	getAcceleratorStatus,
+	getAcceleratorRoutes,
 	parseGithubInput,
 	probeDownloadTarget,
 	requireAcceleratorBaseUrl,
+	requireAcceleratorRoute,
 	requireGithubAccelRate,
 	verifyTicket,
 } from "./githubAccel.js";
@@ -1007,8 +1009,15 @@ app.post("/api/tools/puml/render", async (req: Request, res: Response, next: Nex
 // 这里只做输入校验 + HMAC 签名 + 302，所以每条路由都用每 IP 窗口限流兜住被刷的风险。
 const githubAccelDisabledMessage = "GitHub 加速下载功能当前已关闭";
 const githubResolveInput = z.object({ input: z.string().trim().min(1).max(2000) }).strict();
-const githubDownloadInput = z.object({ url: z.string().trim().min(1).max(2000) }).strict();
-const githubCloneInput = z.object({ owner: z.string().trim().min(1).max(100), repo: z.string().trim().min(1).max(100) }).strict();
+const githubDownloadInput = z.object({
+	url: z.string().trim().min(1).max(2000),
+	route: z.string().trim().min(1).max(300).optional(),
+}).strict();
+const githubCloneInput = z.object({
+	owner: z.string().trim().min(1).max(100),
+	repo: z.string().trim().min(1).max(100),
+	route: z.string().trim().min(1).max(300).optional(),
+}).strict();
 
 // 统一成文档约定的 { error, code }：GithubAccelError 自带状态码与 code，
 // ZodError 只说明参数不合法，其余异常仍交给全局错误处理。
@@ -1034,6 +1043,7 @@ app.get("/api/tools/github/config", requireFeature("githubAccelEnabled", githubA
 			configured: status.configured,
 			online: status.online,
 			acceleratorBase: config.githubAccel.baseUrl,
+			acceleratorRoutes: getAcceleratorRoutes(),
 			publicAllowed: status.publicAllowed,
 			ticketTtlMinutes: config.githubAccel.ticketTtlMinutes,
 			// 节点还没升级时不带这两个数字：整段缺省比编一个 0（= 不限速）安全。
@@ -1076,8 +1086,9 @@ app.post("/api/tools/github/download", requireFeature("githubAccelEnabled", gith
 		// 节点地址为空时签出来的 ticket 无人能验证，直接按"未配置"返回 503。
 		requireAcceleratorBaseUrl();
 		const input = githubDownloadInput.parse(req.body);
+		const route = requireAcceleratorRoute(input.route);
 		// 档位写进签名里，游客改不了；具体带宽由节点按 t 决定，主站不感知。
-		res.json(buildDownloadTicket(input.url, { tier: req.commentUser ? "member" : "guest" }));
+		res.json(buildDownloadTicket(input.url, { tier: req.commentUser ? "member" : "guest", routeId: route.id }));
 	} catch (error) {
 		if (!sendGithubAccelError(res, error)) next(error);
 	}
@@ -1094,7 +1105,8 @@ app.get("/api/tools/github/dl/:ticket", requireFeature("githubAccelEnabled", git
 			res.status(401).json({ error: verified.error, code: verified.code });
 			return;
 		}
-		res.redirect(302, buildDownloadRedirect(ticket));
+		const route = requireAcceleratorRoute(queryText(req.query.route));
+		res.redirect(302, buildDownloadRedirect(ticket, route.baseUrl));
 	} catch (error) {
 		if (!sendGithubAccelError(res, error)) next(error);
 	}
@@ -1113,7 +1125,8 @@ app.get("/api/tools/github/probe/:ticket", requireFeature("githubAccelEnabled", 
 			res.status(401).json({ error: verified.error, code: verified.code });
 			return;
 		}
-		res.json(await probeDownloadTarget(ticket));
+		const route = requireAcceleratorRoute(queryText(req.query.route));
+		res.json(await probeDownloadTarget(ticket, { baseUrl: route.baseUrl }));
 	} catch (error) {
 		if (!sendGithubAccelError(res, error)) next(error);
 	}
@@ -1123,10 +1136,11 @@ app.post("/api/tools/github/clone", requireFeature("githubAccelEnabled", githubA
 	try {
 		requireGithubAccelRate(req.commentUser ? "issue" : "issue-guest", resolveClientIp(req));
 		const input = githubCloneInput.parse(req.body);
+		const route = requireAcceleratorRoute(input.route);
 		// publicAllowed 决定 clone 地址是明文仓库路径还是带 ticket 的路径，必须现场问节点。
 		// 公开模式的路径没有 ticket，节点只能按游客限速。
 		const status = await getAcceleratorStatus();
-		res.json(buildCloneInfo(input.owner, input.repo, { publicAllowed: status.publicAllowed, tier: req.commentUser ? "member" : "guest" }));
+		res.json(buildCloneInfo(input.owner, input.repo, { publicAllowed: status.publicAllowed, baseUrl: route.baseUrl, tier: req.commentUser ? "member" : "guest" }));
 	} catch (error) {
 		if (!sendGithubAccelError(res, error)) next(error);
 	}
