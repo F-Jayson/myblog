@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { createGithubClone, createGithubDownload, fetchGithubAccelConfig, fetchGithubReleases, probeGithubDownload, resolveGithubInput } from "./api";
 import { useAuth } from "./auth";
+import { GithubChunkError, downloadGithubFileInChunks } from "./chunkedDownload";
 import {
 	GITHUB_ACCEL_DEFAULT_RATES,
 	GITHUB_INPUT_EXAMPLES,
@@ -41,7 +42,6 @@ import {
 
 type ReleasePhase = "idle" | "loading" | "ready" | "error";
 
-const DOWNLOAD_HINT = "已交给浏览器下载，可在浏览器下载列表里查看进度、暂停或续传。";
 const ROUTE_STORAGE_KEY = "jayson-blog:github-accel-route";
 const NO_ROUTES: GithubAccelRoute[] = [];
 
@@ -246,6 +246,7 @@ export default function GithubAccelPage() {
 	const [downloading, setDownloading] = useState("");
 	const [downloadError, setDownloadError] = useState("");
 	const [downloadNote, setDownloadNote] = useState("");
+	const [downloadProgress, setDownloadProgress] = useState<{ downloaded: number; chunks: number } | null>(null);
 	const [routeChoice, setRouteChoice] = useState<string>(() => readStoredRouteChoice());
 	const [routeProbes, setRouteProbes] = useState<GithubRouteProbe[]>([]);
 	const [routeProbing, setRouteProbing] = useState(false);
@@ -375,11 +376,17 @@ export default function GithubAccelPage() {
 	}, []);
 
 	const startDownload = async (url: string, key: string) => {
+		if (downloading) return;
 		setDownloading(key);
 		setDownloadError("");
 		setDownloadNote("");
+		setDownloadProgress(null);
+		let fallbackPath = "";
+		let fileName = "";
 		try {
 			const ticket = await createGithubDownload(url, requestRouteId);
+			fallbackPath = ticket.downloadPath;
+			fileName = ticket.fileName;
 			// 预检失败只把原因留在页面上：直接跳转的话，节点/上游的错误会顶掉整个工具页。
 			const failure = await probeGithubDownload(ticket.downloadPath);
 			if (failure) {
@@ -387,13 +394,30 @@ export default function GithubAccelPage() {
 				return;
 			}
 			const validUntil = clockOf(ticket.expiresAt);
-			setDownloadNote(validUntil ? DOWNLOAD_HINT + "本次链接在 " + validUntil + " 前有效。" : DOWNLOAD_HINT);
-			// 主站短链会 302 到加速节点并带上 attachment；用 <a download> 触发，页面不会被顶掉
-			triggerDownload(ticket.downloadPath, ticket.fileName);
+			setDownloadNote(validUntil ? "下载链接已签发，本次链接在 " + validUntil + " 前有效。" : "");
+			// 按 9.5 MiB 顺序取 Range：绕过 CDN 对单请求的 10 MB 后限速。
+			const parts: BlobPart[] = [];
+			const result = await downloadGithubFileInChunks(ticket.downloadPath, {
+				onChunk: (chunk, info) => {
+					parts.push(chunk);
+					setDownloadProgress(info);
+				},
+			});
+			const objectUrl = URL.createObjectURL(new Blob(parts, { type: "application/octet-stream" }));
+			triggerDownload(objectUrl, fileName);
+			window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+			setDownloadNote(`分片下载完成（${formatBytes(result.bytes)}，共 ${result.chunks} 片），已交给浏览器保存。`);
 		} catch (error) {
-			setDownloadError(error instanceof Error ? error.message : "下载链接签发失败，请稍后重试。");
+			if (error instanceof GithubChunkError && (error.code === "RANGE_UNSUPPORTED" || error.code === "CHUNK_TOO_LARGE") && fallbackPath) {
+				// 节点/CDN 忽略 Range 时退回普通下载，避免把用户卡在分片错误上。
+				triggerDownload(fallbackPath, fileName);
+				setDownloadNote("当前线路不支持分片，已切换普通下载。");
+			} else {
+				setDownloadError(error instanceof Error ? error.message : "下载失败，请稍后重试。");
+			}
 		} finally {
 			setDownloading("");
+			setDownloadProgress(null);
 		}
 	};
 
@@ -666,9 +690,9 @@ export default function GithubAccelPage() {
 							onClick={() => void startDownload(resolved.url, "file")}
 						>
 							{downloading === "file" ? <LoaderCircle className="github-accel-spin" size={15} /> : <Download size={15} />}
-							{downloading === "file" ? "签发中…" : "开始下载"}
+							{downloading === "file" ? (downloadProgress ? "下载中…" : "签发中…") : "开始下载"}
 						</button>
-						<span className="github-accel-hint">{actionsEnabled ? "由加速节点直传，支持断点续传。" : status.detail}</span>
+						<span className="github-accel-hint">{actionsEnabled ? "由加速节点直传，分片下载会自动合并。" : status.detail}</span>
 					</div>
 				</section>
 			) : null}
@@ -735,6 +759,11 @@ export default function GithubAccelPage() {
 				</>
 			) : null}
 
+			{downloadProgress ? (
+				<p className="user-tool-message" role="status">
+					分片下载中：已下载 {formatBytes(downloadProgress.downloaded)}，第 {downloadProgress.chunks} 片。
+				</p>
+			) : null}
 			{downloadNote ? <p className="user-tool-message" role="status">{downloadNote}</p> : null}
 			{downloadError ? <p className="user-tool-error" role="alert">{downloadError}</p> : null}
 
@@ -744,7 +773,7 @@ export default function GithubAccelPage() {
 					<li>档位：游客单连接 {formatBytesPerSecond(rates.guest)}、单 IP 同时 1 个下载；登录用户单连接 {formatBytesPerSecond(rates.member)}。</li>
 					<li>只支持公开仓库：私有仓库需要 token，本方案不保存任何用户凭据，因此一律拒绝。</li>
 					<li>只加速下载与 clone，不支持 git push；push 请求会被加速节点直接拒绝。</li>
-					<li>按 IP 限流：每分钟最多 30 次请求；并发连接数按档位区分，超限时会提示稍后再试。</li>
+					<li>按 IP 限流：每分钟最多 60 次请求；并发连接数按档位区分，超限时会提示稍后再试。</li>
 					<li>下载短链有有效期，过期后重新点一次"下载"即可重新签发。</li>
 				</ul>
 			</section>
