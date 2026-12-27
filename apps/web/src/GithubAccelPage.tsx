@@ -398,6 +398,7 @@ export default function GithubAccelPage() {
 			setDownloadNote(validUntil ? "下载链接已签发，本次链接在 " + validUntil + " 前有效。" : "");
 			// 按 9.5 MiB 顺序取 Range：绕过 CDN 对单请求的 10 MB 后限速。
 			const parts: BlobPart[] = [];
+			setDownloadProgress({ downloaded: 0, chunks: 0 });
 			const result = await downloadGithubFileInChunks(ticket.downloadPath, {
 				onChunk: (chunk, info) => {
 					parts.push(chunk);
@@ -709,7 +710,9 @@ export default function GithubAccelPage() {
 								</span>
 							</div>
 							{downloadProgress.totalBytes ? <progress max={downloadProgress.totalBytes} value={downloadProgress.downloaded} /> : <progress />}
-							<p className="github-accel-progress-meta">第 {downloadProgress.chunks} 片 · 页面进度会实时更新；浏览器自带下载条会在合并完成后出现。</p>
+							<p className="github-accel-progress-meta">
+								{downloadProgress.chunks > 0 ? `第 ${downloadProgress.chunks} 片` : "正在接收第 1 片"} · 页面进度会实时更新；浏览器自带下载条会在合并完成后出现。
+							</p>
 						</div>
 					) : null}
 				</section>
