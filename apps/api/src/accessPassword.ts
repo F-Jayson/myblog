@@ -539,8 +539,9 @@ function escapeHtmlText(value: string) {
 	});
 }
 
-export function drivePasswordPage(hint = "") {
+export function drivePasswordPage(hint = "", token = "") {
 	const placeholder = escapeHtmlText(hint.trim() || "访问密码");
+	const tokenValue = escapeHtmlText(token);
 	return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -561,7 +562,7 @@ export function drivePasswordPage(hint = "") {
 </style>
 </head>
 <body>
-  <form id="gate">
+  <form id="gate" data-token="${tokenValue}">
     <h1>此文件需要访问密码</h1>
     <p>只有输入正确的密码才能下载。密码错误达到3次将锁定24小时。</p>
     <input type="password" name="password" autocomplete="off" required maxlength="64" placeholder="${placeholder}" title="${placeholder}">
@@ -571,7 +572,7 @@ export function drivePasswordPage(hint = "") {
   <script>
     const form = document.getElementById("gate");
     const error = document.getElementById("error");
-    const token = location.pathname.split("/").filter(Boolean)[0] || "";
+    const token = form.dataset.token || "";
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       error.textContent = "";

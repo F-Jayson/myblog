@@ -27,6 +27,7 @@ import {
 	Info,
 	Library,
 	List,
+	LoaderCircle,
 	Lock,
 	Mail,
 	Menu,
@@ -67,26 +68,11 @@ import {
 	useSearchParams,
 } from "react-router-dom";
 import { api } from "./api";
-import AdminWorkspace from "./admin/AdminApp";
-import AgentAuthorizePage from "./agent/AgentAuthorizePage";
-import KnowledgeOverview from "./knowledge/KnowledgeOverview";
-import KnowledgeWorkspace from "./knowledge/KnowledgeWorkspace";
-import KnowledgeSettings from "./knowledge/KnowledgeSettings";
-import PublicKnowledgePage from "./knowledge/PublicKnowledgePage";
-import KnowledgeAuthorizePage from "./knowledge/KnowledgeAuthorizePage";
-import KnowledgeOAuthAuthorizePage from "./knowledge/KnowledgeOAuthAuthorizePage";
-import KnowledgeMcpHelpPage from "./knowledge/KnowledgeMcpHelpPage";
 import Comments from "./Comments";
 import { AccountMenu, AuthProvider, useAuth } from "./auth";
 import { UnifiedLoginPage } from "./UnifiedLoginPage";
-import ToolsPage, { DEV_TOOLS } from "./ToolsPage";
-import CompilerPage from "./CompilerPage";
-import GamesPage, { GameSidebarRank } from "./games/GamesPage";
 import { GameSidebarProvider } from "./games/sidebarSlot";
-import ClipboardSharePage from "./ClipboardSharePage";
-import { ClipboardPage, ImageHostPage, UserProfilePage, UserSpacePage } from "./UserTools";
-import { UserDrivePage } from "./WebDavDrive";
-import AuthorProfilePage from "./AuthorProfilePage";
+import { DEV_TOOLS } from "./toolsRegistry";
 import { fallbackPosts, fallbackSite } from "./data";
 import { parseDynamicBody } from "./markdown";
 import { getActiveTocId, getTocScrollTop } from "./articleToc";
@@ -97,6 +83,35 @@ import { readStoredBoolean, readStoredNumber, readStoredValue, writeStoredValue 
 
 const SiteContext = createContext<SiteData>(fallbackSite);
 const MarkdownContent = lazy(() => import("./MarkdownContent"));
+// [P1-7] 路由级分包：后台、知识库、云盘、编译器、游戏、工具页都不再静态进入首屏入口包，
+// 只有真正访问对应路由时才拉取；加载期间由 RouteLoading 占位，不会白屏。
+const AdminWorkspace = lazy(() => import("./admin/AdminApp"));
+const AgentAuthorizePage = lazy(() => import("./agent/AgentAuthorizePage"));
+const KnowledgeOverview = lazy(() => import("./knowledge/KnowledgeOverview"));
+const KnowledgeWorkspace = lazy(() => import("./knowledge/KnowledgeWorkspace"));
+const KnowledgeSettings = lazy(() => import("./knowledge/KnowledgeSettings"));
+const PublicKnowledgePage = lazy(() => import("./knowledge/PublicKnowledgePage"));
+const KnowledgeAuthorizePage = lazy(() => import("./knowledge/KnowledgeAuthorizePage"));
+const KnowledgeOAuthAuthorizePage = lazy(() => import("./knowledge/KnowledgeOAuthAuthorizePage"));
+const KnowledgeMcpHelpPage = lazy(() => import("./knowledge/KnowledgeMcpHelpPage"));
+const ToolsPage = lazy(() => import("./ToolsPage"));
+const CompilerPage = lazy(() => import("./CompilerPage"));
+const GamesPage = lazy(() => import("./games/GamesPage"));
+const ClipboardSharePage = lazy(() => import("./ClipboardSharePage"));
+const AuthorProfilePage = lazy(() => import("./AuthorProfilePage"));
+// 命名导出的模块要在 loader 里转成 default，lazy 只认 default
+const GameSidebarRank = lazy(() => import("./games/GamesPage").then((module) => ({ default: module.GameSidebarRank })));
+const UserDrivePage = lazy(() => import("./WebDavDrive").then((module) => ({ default: module.UserDrivePage })));
+const ClipboardPage = lazy(() => import("./UserTools").then((module) => ({ default: module.ClipboardPage })));
+const ImageHostPage = lazy(() => import("./UserTools").then((module) => ({ default: module.ImageHostPage })));
+const UserProfilePage = lazy(() => import("./UserTools").then((module) => ({ default: module.UserProfilePage })));
+const UserSpacePage = lazy(() => import("./UserTools").then((module) => ({ default: module.UserSpacePage })));
+
+/** 分包加载占位：沿用站点卡片外观，避免切换路由时闪白或布局跳动 */
+function RouteLoading() {
+	return <section className="card content-card route-loading" aria-busy="true" aria-live="polite"><LoaderCircle className="spin" size={20} /><span>页面加载中…</span></section>;
+}
+
 const fallbackHeroSources = Array.from({ length: 6 }, (_, index) => ({
 	desktop: "/images/DesktopWallpaper/d" + (index + 1) + ".avif",
 	mobile: "/images/MobileWallpaper/m" + (index + 1) + ".avif",
@@ -1136,7 +1151,7 @@ function RightSidebar() {
 	}, [activeTocId, toc]);
 	return <aside id="right-sidebar" className="sidebar right-sidebar">
 		{site.dynamics.length ? <section className="card widget"><WidgetTitle icon={Quote}>最新动态</WidgetTitle><div className="dynamic-mini">{site.dynamics.slice(0, 2).map((dynamic) => { const parsed = parseDynamicBody(dynamic.body, dynamic.images); const image = parsed.images[0]?.src; return <Link to="/dynamic" key={dynamic.id}><p>{parsed.previewText || "查看动态"}</p>{image ? <img src={image} alt="" loading="lazy" decoding="async" /> : null}<time>{dateText(dynamic.publishedAt)}</time></Link>; })}<Link className="widget-more" to="/dynamic">更多动态 <ChevronRight size={14} /></Link></div></section> : null}
-		{location.pathname === "/tools/games" || location.pathname.startsWith("/tools/games/") ? <GameSidebarRank /> : <>
+		{location.pathname === "/tools/games" || location.pathname.startsWith("/tools/games/") ? <Suspense fallback={null}><GameSidebarRank /></Suspense> : <>
 			<section className="card widget"><WidgetTitle icon={Library}>站点统计</WidgetTitle><div className="site-stats-list"><div><Library size={16} /><span>文章</span><strong>{numberText(site.stats.posts)}</strong></div><div><Folder size={16} /><span>分类</span><strong>{numberText(site.categories.length)}</strong></div><div><Tag size={16} /><span>标签</span><strong>{numberText(site.tags.length)}</strong></div><div><Code2 size={16} /><span>总字数</span><strong>{numberText(site.stats.totalWords)}</strong></div><div><Clock3 size={16} /><span>运行时长</span><strong>{runningDays === null ? (site.stats.posts ? "暂不可用" : "暂无文章") : runningDays > 3650 ? "较早" : `${runningDays} 天`}</strong></div><div><CalendarDays size={16} /><span>最后活动</span><strong>{relativeActivityText(site.stats.lastActivityAt)}</strong></div></div></section>
 			<SiteInfoWidget />
 		</>}
@@ -1878,7 +1893,7 @@ function SiteShell() {
 	const leftSidebar = useSidebarOpen("left", wideLayout);
 	const rightSidebar = useSidebarOpen("right", wideLayout);
 	const gridClass = ["site-grid", wideLayout ? "wide-layout" : "", leftSidebar.open ? "" : "collapse-left", rightSidebar.open ? "" : "collapse-right"].filter(Boolean).join(" ");
-	return <GameSidebarProvider><SiteContext.Provider value={site}><MusicPlaybackProvider><div className={shellClasses} style={shellStyle}><Header dark={dark} setDark={setDark} wallpaper={wallpaper} setWallpaper={setWallpaperState} settings={displaySettings} /><Hero wallpaper={wallpaper} showTitle={bannerTitle} carousel={carousel} carouselInterval={carouselInterval} wavesEnabled={wavesEnabled} gradientEnabled={gradientEnabled} siteLoaded={siteLoaded} onWallpaperDownloadChange={bindWallpaperDownload} />{sakuraEnabled ? <SakuraEffect /> : null}<main id="content" className={gridClass}><LeftSidebar /><div className="main-column"><Outlet context={site} /></div><RightSidebar /></main><footer className="site-footer"><span>Jayson's Blog</span><a href="/rss.xml">RSS</a><a href="/sitemap.xml">Sitemap</a></footer><CornerActions leftOpen={leftSidebar.open} rightOpen={rightSidebar.open} onToggleLeft={leftSidebar.toggle} onToggleRight={rightSidebar.toggle} /><WallpaperNavigationScroll wallpaper={wallpaper} /></div></MusicPlaybackProvider></SiteContext.Provider></GameSidebarProvider>;
+	return <GameSidebarProvider><SiteContext.Provider value={site}><MusicPlaybackProvider><div className={shellClasses} style={shellStyle}><Header dark={dark} setDark={setDark} wallpaper={wallpaper} setWallpaper={setWallpaperState} settings={displaySettings} /><Hero wallpaper={wallpaper} showTitle={bannerTitle} carousel={carousel} carouselInterval={carouselInterval} wavesEnabled={wavesEnabled} gradientEnabled={gradientEnabled} siteLoaded={siteLoaded} onWallpaperDownloadChange={bindWallpaperDownload} />{sakuraEnabled ? <SakuraEffect /> : null}<main id="content" className={gridClass}><LeftSidebar /><div className="main-column"><Suspense fallback={<RouteLoading />}><Outlet context={site} /></Suspense></div><RightSidebar /></main><footer className="site-footer"><span>Jayson's Blog</span><a href="/rss.xml">RSS</a><a href="/sitemap.xml">Sitemap</a></footer><CornerActions leftOpen={leftSidebar.open} rightOpen={rightSidebar.open} onToggleLeft={leftSidebar.toggle} onToggleRight={rightSidebar.toggle} /><WallpaperNavigationScroll wallpaper={wallpaper} /></div></MusicPlaybackProvider></SiteContext.Provider></GameSidebarProvider>;
 }
 
 function UserDriveRoute() {
@@ -1889,4 +1904,4 @@ function UserDriveRoute() {
 	return <UserDrivePage />;
 }
 
-export default function App() { return <AuthProvider><Routes><Route path="/admin/*" element={<AdminWorkspace />} /><Route path="/agent/authorize" element={<AgentAuthorizePage />} /><Route path="/knowledge/:libraryId/docs/:documentId" element={<KnowledgeWorkspace />} /><Route path="/knowledge/:libraryId" element={<KnowledgeWorkspace />} /><Route element={<SiteShell />}><Route path="/auth/oidc" element={<UnifiedLoginPage />} /><Route path="/" element={<HomePage />} /><Route path="/knowledge" element={<KnowledgeOverview />} /><Route path="/knowledge/authorize" element={<KnowledgeAuthorizePage />} /><Route path="/knowledge/oauth-authorize" element={<KnowledgeOAuthAuthorizePage />} /><Route path="/knowledge/mcp-help" element={<KnowledgeMcpHelpPage />} /><Route path="/knowledge/:libraryId/settings" element={<KnowledgeSettings />} /><Route path="/k/:libraryId/:documentId" element={<PublicKnowledgePage />} /><Route path="/ks/:token" element={<PublicKnowledgePage />} /><Route path="/tools" element={<ToolsPage />} /><Route path="/tools/games" element={<GamesPage />} /><Route path="/tools/games/:gameId" element={<GamesPage />} /><Route path="/tools/compiler" element={<CompilerPage />} /><Route path="/tools/image-host" element={<ImageHostPage />} /><Route path="/tools/clipboard" element={<ClipboardPage />} /><Route path="/tools/:toolId" element={<ToolsPage />} /><Route path="/share/:token" element={<ClipboardSharePage />} /><Route path="/user/center" element={<UserProfilePage />} /><Route path="/user/space" element={<UserSpacePage />} /><Route path="/user/drive" element={<UserDriveRoute />} /><Route path="/page/:page" element={<PageNumberPage />} /><Route path="/archive" element={<ArchivePage />} /><Route path="/timeline" element={<ArchiveTimelinePage />} /><Route path="/archive/timeline" element={<ArchiveTimelinePage />} /><Route path="/categories" element={<TaxonomyPage type="categories" />} /><Route path="/tags" element={<TaxonomyPage type="tags" />} /><Route path="/search" element={<SearchPage />} /><Route path="/posts/*" element={<PostPage />} /><Route path="/author" element={<AuthorProfileRoute />} /><Route path="/about" element={<AboutContentPage />} /><Route path="/transfer" element={<TransferPage />} /><Route path="/friends" element={<TransferPage />} /><Route path="/issues" element={<IssuesPage />} /><Route path="/feedback" element={<FeedbackPage />} /><Route path="/changelog" element={<ChangelogPage />} /><Route path="/guestbook" element={<GuestbookPage />} /><Route path="/dynamic" element={<DynamicPage />} /><Route path="/dynamic/comments" element={<DynamicPage />} /><Route path="/gallery" element={<GalleryPage />} /><Route path="/gallery/:album" element={<GalleryPage />} /><Route path="/booknav" element={<BooknavPage />} /><Route path="/sponsor" element={<SponsorPage />} /><Route path="/rss" element={<RssPage />} /><Route path="/rss.xml" element={<RssPage />} /><Route path="/404" element={<EmptyState title="页面不存在" description="这个地址没有对应的页面。" />} /><Route path="*" element={<EmptyState title="页面不存在" description="这个地址没有对应的页面。" />} /></Route></Routes></AuthProvider>; }
+export default function App() { return <AuthProvider><Suspense fallback={<RouteLoading />}><Routes><Route path="/admin/*" element={<AdminWorkspace />} /><Route path="/agent/authorize" element={<AgentAuthorizePage />} /><Route path="/knowledge/:libraryId/docs/:documentId" element={<KnowledgeWorkspace />} /><Route path="/knowledge/:libraryId" element={<KnowledgeWorkspace />} /><Route element={<SiteShell />}><Route path="/auth/oidc" element={<UnifiedLoginPage />} /><Route path="/" element={<HomePage />} /><Route path="/knowledge" element={<KnowledgeOverview />} /><Route path="/knowledge/authorize" element={<KnowledgeAuthorizePage />} /><Route path="/knowledge/oauth-authorize" element={<KnowledgeOAuthAuthorizePage />} /><Route path="/knowledge/mcp-help" element={<KnowledgeMcpHelpPage />} /><Route path="/knowledge/:libraryId/settings" element={<KnowledgeSettings />} /><Route path="/k/:libraryId/:documentId" element={<PublicKnowledgePage />} /><Route path="/ks/:token" element={<PublicKnowledgePage />} /><Route path="/tools" element={<ToolsPage />} /><Route path="/tools/games" element={<GamesPage />} /><Route path="/tools/games/:gameId" element={<GamesPage />} /><Route path="/tools/compiler" element={<CompilerPage />} /><Route path="/tools/image-host" element={<ImageHostPage />} /><Route path="/tools/clipboard" element={<ClipboardPage />} /><Route path="/tools/:toolId" element={<ToolsPage />} /><Route path="/share/:token" element={<ClipboardSharePage />} /><Route path="/user/center" element={<UserProfilePage />} /><Route path="/user/space" element={<UserSpacePage />} /><Route path="/user/drive" element={<UserDriveRoute />} /><Route path="/page/:page" element={<PageNumberPage />} /><Route path="/archive" element={<ArchivePage />} /><Route path="/timeline" element={<ArchiveTimelinePage />} /><Route path="/archive/timeline" element={<ArchiveTimelinePage />} /><Route path="/categories" element={<TaxonomyPage type="categories" />} /><Route path="/tags" element={<TaxonomyPage type="tags" />} /><Route path="/search" element={<SearchPage />} /><Route path="/posts/*" element={<PostPage />} /><Route path="/author" element={<AuthorProfileRoute />} /><Route path="/about" element={<AboutContentPage />} /><Route path="/transfer" element={<TransferPage />} /><Route path="/friends" element={<TransferPage />} /><Route path="/issues" element={<IssuesPage />} /><Route path="/feedback" element={<FeedbackPage />} /><Route path="/changelog" element={<ChangelogPage />} /><Route path="/guestbook" element={<GuestbookPage />} /><Route path="/dynamic" element={<DynamicPage />} /><Route path="/dynamic/comments" element={<DynamicPage />} /><Route path="/gallery" element={<GalleryPage />} /><Route path="/gallery/:album" element={<GalleryPage />} /><Route path="/booknav" element={<BooknavPage />} /><Route path="/sponsor" element={<SponsorPage />} /><Route path="/rss" element={<RssPage />} /><Route path="/rss.xml" element={<RssPage />} /><Route path="/404" element={<EmptyState title="页面不存在" description="这个地址没有对应的页面。" />} /><Route path="*" element={<EmptyState title="页面不存在" description="这个地址没有对应的页面。" />} /></Route></Routes></Suspense></AuthProvider>; }

@@ -24,6 +24,8 @@ export const VERSION = "1.0.0";
 const GITHUB_BASE = "https://github.com";
 /** 与文档第 2 节一致：ticket = base64url payload + "." + 32 位十六进制签名。 */
 const TICKET_SHAPE = /^[A-Za-z0-9_-]+\.[0-9a-f]{32}$/u;
+/** 缓存命中后，客户端若在这么久内一个字节都不收，就切断连接，别让它占着并发槽。 */
+const DEFAULT_CACHE_HIT_TIMEOUT_MS = 45_000;
 
 type ResponseHeaders = Record<string, string | string[]>;
 
@@ -63,6 +65,8 @@ export interface AppDependencies {
 	/** 注入时钟，限流与缓存 TTL 的单测不必真的等时间流逝。 */
 	readonly now?: () => number;
 	readonly fetcher?: UpstreamFetcher;
+	/** 缓存出流的空闲超时；单测可以调小，生产默认 45 秒。 */
+	readonly cacheHitTimeoutMs?: number;
 }
 
 interface AppContext {
@@ -72,6 +76,7 @@ interface AppContext {
 	readonly guestBandwidth: SharedBandwidthGate;
 	readonly now: () => number;
 	readonly fetcher: UpstreamFetcher | undefined;
+	readonly cacheHitTimeoutMs: number;
 }
 
 function corsHeaders(): Record<string, string> {
@@ -338,6 +343,7 @@ function serveFromCache(ctx: AppContext, req: IncomingMessage, res: ServerRespon
 			res.end();
 			return;
 		}
+		armCacheHitTimeout(ctx, res);
 		// 命中缓存也要限速：缓存只解决回源，出节点的带宽照样要按档位卡住。
 		const pace = paceFor(ctx, req, rate);
 		pipeToClient(ctx.cache.openReadStream(entry, range), res, pace.bytesPerSecond, ctx.now, pace.reserveShared);
@@ -349,8 +355,42 @@ function serveFromCache(ctx: AppContext, req: IncomingMessage, res: ServerRespon
 		res.end();
 		return;
 	}
+	armCacheHitTimeout(ctx, res);
 	const pace = paceFor(ctx, req, rate);
 	pipeToClient(ctx.cache.openReadStream(entry), res, pace.bytesPerSecond, ctx.now, pace.reserveShared);
+}
+
+/**
+ * 缓存出流的空闲超时。Node 的 server.timeout 被显式关掉以支持大文件传输，
+ * 但缓存命中没有上游超时兜底；客户端连上却不读时，靠 socket 空闲超时释放并发槽。
+ */
+function armCacheHitTimeout(ctx: AppContext, res: ServerResponse): void {
+	if (!(ctx.cacheHitTimeoutMs > 0)) return;
+	const socket = res.socket;
+	if (socket === null) return;
+	let lastBytes = socket.bytesWritten;
+	let lastProgressAt = Date.now();
+	const timer = setInterval(() => {
+		if (res.writableEnded || res.destroyed) {
+			clearInterval(timer);
+			return;
+		}
+		const bytes = socket.bytesWritten;
+		if (bytes > lastBytes) {
+			lastBytes = bytes;
+			lastProgressAt = Date.now();
+			return;
+		}
+		if (Date.now() - lastProgressAt >= ctx.cacheHitTimeoutMs) {
+			clearInterval(timer);
+			res.destroy();
+			socket.destroy();
+		}
+	}, Math.min(1_000, Math.max(25, Math.floor(ctx.cacheHitTimeoutMs / 4))));
+	timer.unref();
+	const clear = () => clearInterval(timer);
+	res.once("finish", clear);
+	res.once("close", clear);
 }
 
 async function serveFromUpstream(ctx: AppContext, req: IncomingMessage, res: ServerResponse, target: string, head: boolean, rate: TierRate): Promise<void> {
@@ -618,6 +658,10 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, ctx: App
 
 	if (path.startsWith("/api/releases/")) {
 		if (!allowMethods(req, res, ["GET"])) return;
+		// releases 也会回源 GitHub API，和下载共用一套 IP/并发闸门；
+		// 之前这里直接 fetchReleases，匿名请求可以无限消耗 token 和文件描述符。
+		const lease = acquireLease(ctx, req, res, false, "guest");
+		if (!lease.ok) return;
 		const segments = path.slice("/api/releases/".length).split("/");
 		if (segments.length !== 2) {
 			respondError(res, 404, "NOT_FOUND", "接口不存在，应形如 /api/releases/<owner>/<repo>");
@@ -669,6 +713,7 @@ export function createApp(cfg: AccelConfig = config, deps: AppDependencies = {})
 		guestBandwidth: new SharedBandwidthGate(cfg.guestBytesPerSecond),
 		now: deps.now ?? Date.now,
 		fetcher: deps.fetcher,
+		cacheHitTimeoutMs: deps.cacheHitTimeoutMs ?? DEFAULT_CACHE_HIT_TIMEOUT_MS,
 	};
 
 	const server = createHttpServer((req, res) => {

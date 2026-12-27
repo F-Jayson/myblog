@@ -48,6 +48,13 @@ ENABLE_SSL="false"
 ADMIN_PASSWORD=""
 MENU_COMMAND=""
 LOCK_ACQUIRED="false"
+# 备份目录与保留份数可通过 /etc/jayson-blog/deploy.env 覆盖。
+BACKUP_DIR=""
+BACKUP_KEEP=7
+BACKUP_DIR_DEFAULT="/var/backups/jayson-blog"
+# 更新快照目录：回滚只读取其中的文件，不依赖内存状态。
+UPDATE_STATE_DIR=""
+DB_BACKUP_FILE=""
 
 DEFAULT_REPO_URL="$(git -C "${REPO_ROOT}" config --get remote.origin.url 2>/dev/null || true)"
 DEFAULT_REPO_URL="${DEFAULT_REPO_URL:-https://github.com/example/jayson-blog.git}"
@@ -116,7 +123,7 @@ load_config() {
   while IFS='=' read -r key value || [[ -n "${key}" ]]; do
     [[ "${key}" =~ ^[A-Z0-9_]+$ ]] || continue
     case "${key}" in
-      APP_DIR|REPO_URL|BRANCH|DOMAIN|FILES_DOMAIN|SERVE_HTTP_ORIGIN|API_PORT|APP_USER|NODE_MAJOR|NGINX_SITE|DB_MODE|MYSQL_HOST|MYSQL_PORT|MYSQL_DATABASE|MYSQL_USER|SSL_EMAIL|PUBLIC_SCHEME)
+      APP_DIR|REPO_URL|BRANCH|DOMAIN|FILES_DOMAIN|SERVE_HTTP_ORIGIN|API_PORT|APP_USER|NODE_MAJOR|NGINX_SITE|DB_MODE|MYSQL_HOST|MYSQL_PORT|MYSQL_DATABASE|MYSQL_USER|SSL_EMAIL|PUBLIC_SCHEME|BACKUP_DIR|BACKUP_KEEP)
         printf -v "${key}" '%s' "${value}" ;;
     esac
   done < "${CONFIG_FILE}"
@@ -245,6 +252,8 @@ write_config() {
     printf 'MYSQL_USER=%s\n' "${MYSQL_USER}"
     printf 'SSL_EMAIL=%s\n' "${SSL_EMAIL}"
     printf 'PUBLIC_SCHEME=%s\n' "${PUBLIC_SCHEME}"
+    printf 'BACKUP_DIR=%s\n' "${BACKUP_DIR}"
+    printf 'BACKUP_KEEP=%s\n' "${BACKUP_KEEP}"
   } > "${tmp}"
   mv -f "${tmp}" "${CONFIG_FILE}"
   chmod 600 "${CONFIG_FILE}"
@@ -656,14 +665,104 @@ publish_portal() {
 install_and_build_application() {
   [[ -f "${APP_DIR}/pnpm-lock.yaml" ]] || die "缺少 pnpm-lock.yaml，部署目录可能不是 Jayson's Blog。"
   info "按锁文件安装项目依赖。"
-  (cd "${APP_DIR}" && NODE_ENV=development pnpm install --frozen-lockfile)
+  # 显式判断退出码：本函数可能被放在 if/|| 上下文里调用，那里 errexit 不生效，
+  # 只有 die（exit）才能让调用方可靠地看到失败并触发回滚。
+  (cd "${APP_DIR}" && NODE_ENV=development pnpm install --frozen-lockfile) || die "安装项目依赖失败。"
   info "构建 API 与前端。"
-  (cd "${APP_DIR}" && VITE_API_ORIGIN='' pnpm build)
+  (cd "${APP_DIR}" && VITE_API_ORIGIN='' pnpm build) || die "构建 API 与前端失败。"
   [[ -f "${APP_DIR}/apps/api/dist/server.js" ]] || die "API 构建产物不存在。"
   [[ -f "${APP_DIR}/apps/web/dist/index.html" ]] || die "前端构建产物不存在。"
 }
 
+# ---------------------------------------------------------------------------
+# 数据库备份：迁移前强制做一致性备份，失败即中止，不执行任何迁移。
+# ---------------------------------------------------------------------------
+
+# 备份根目录：优先使用配置里的 BACKUP_DIR，默认 /var/backups/jayson-blog。
+# 只写全局变量、不通过 $(...) 取值，否则 die 只会退出子 shell。
+resolve_backup_dir() {
+  local dir="${BACKUP_DIR:-${BACKUP_DIR_DEFAULT}}" created=false mode
+  [[ "${dir}" =~ ^/[A-Za-z0-9._@+/-]+$ && "${dir}" != *..* ]] || die "备份目录必须是绝对路径且不含 ..：${dir}"
+  if [[ -e "${dir}" ]]; then
+    [[ -d "${dir}" && ! -L "${dir}" ]] || die "备份目录不是普通目录：${dir}"
+  else
+    mkdir -p -- "${dir}" || die "无法创建备份目录：${dir}"
+    created=true
+  fi
+  if [[ "${created}" == true ]]; then
+    chmod 700 -- "${dir}"
+  else
+    mode="$(stat -c '%a' -- "${dir}" 2>/dev/null || echo unknown)"
+    [[ "${mode}" == 700 ]] || warn "备份目录权限为 ${mode}，建议改为 700：${dir}"
+  fi
+  [[ "${BACKUP_KEEP}" =~ ^[0-9]+$ ]] || die "BACKUP_KEEP 必须是正整数。"
+  ((10#${BACKUP_KEEP} >= 1 && 10#${BACKUP_KEEP} <= 100)) || die "BACKUP_KEEP 必须在 1-100 之间。"
+  BACKUP_DIR="${dir}"
+}
+
+# 只保留最近 keep 份 *.sql.gz；文件名由脚本生成，不含空格与换行。
+prune_database_backups() {
+  local dir="$1" keep="$2" prefix="$3" stale
+  while IFS= read -r stale; do
+    [[ -n "${stale}" ]] || continue
+    rm -f -- "${stale}"
+    info "已清理过期数据库备份：${stale}"
+  done < <(find "${dir}" -maxdepth 1 -type f -name "${prefix}*.sql.gz" -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n "+$((keep + 1))" | cut -d' ' -f2-)
+}
+
+# 密码只经 --defaults-extra-file 传递，不出现在命令行（ps）和日志里。
+backup_database() {
+  local label="$1" dir file tmp defaults_file=""
+  local options=(--single-transaction --quick --routines --triggers --default-character-set=utf8mb4)
+  command -v mysqldump >/dev/null 2>&1 || die "缺少 mysqldump（default-mysql-client），无法在迁移前备份；已中止。"
+  command -v gzip >/dev/null 2>&1 || die "缺少 gzip，无法压缩数据库备份；已中止。"
+  valid_db_id "${MYSQL_DATABASE}" || die "数据库名无效，拒绝备份。"
+  resolve_backup_dir
+  dir="${BACKUP_DIR}"
+  # 直接用字符串匹配，避免 set -o pipefail 下 `mysqldump --help | grep -q` 的 SIGPIPE 误判。
+  if [[ "$(mysqldump --help 2>/dev/null || true)" == *--no-tablespaces* ]]; then
+    options+=(--no-tablespaces)
+  fi
+  make_mysql_defaults_file defaults_file "${MYSQL_USER}" "${DB_PASSWORD}" "${MYSQL_HOST}" "${MYSQL_PORT}"
+  file="${dir}/${label}-$(date '+%Y%m%d-%H%M%S').sql.gz"
+  tmp="$(mktemp "${dir}/.jayson-dump.XXXXXX")" || die "无法在 ${dir} 创建临时备份文件。"
+  info "备份数据库 ${MYSQL_DATABASE} 到 ${file}。"
+  if ! mysqldump "--defaults-extra-file=${defaults_file}" "${options[@]}" --databases "${MYSQL_DATABASE}" | gzip -c > "${tmp}"; then
+    rm -f -- "${tmp}"
+    die "数据库备份失败（mysqldump 返回非零）；已中止，未执行任何迁移。"
+  fi
+  if [[ ! -s "${tmp}" ]] || ! gzip -t "${tmp}" >/dev/null 2>&1; then
+    rm -f -- "${tmp}"
+    die "数据库备份文件不完整；已中止，未执行任何迁移。"
+  fi
+  chmod 600 -- "${tmp}"
+  mv -f -- "${tmp}" "${file}" || die "无法保存数据库备份：${file}"
+  chmod 600 -- "${file}"
+  DB_BACKUP_FILE="${file}"
+  info "数据库备份完成：$(stat -c '%s' -- "${file}") 字节，保留最近 ${BACKUP_KEEP} 份。"
+  # 只清理本脚本生成的备份，避免把管理员手工放进同目录的 dump 一并删掉。
+  prune_database_backups "${dir}" "${BACKUP_KEEP}" "${label}-"
+}
+
+# 从备份恢复数据库。只返回状态，由调用方决定是回滚还是手工处理。
+restore_database_backup() {
+  local file="$1" defaults_file=""
+  [[ -f "${file}" && ! -L "${file}" ]] || return 1
+  command -v gzip >/dev/null 2>&1 || return 1
+  make_mysql_defaults_file defaults_file "${MYSQL_USER}" "${DB_PASSWORD}" "${MYSQL_HOST}" "${MYSQL_PORT}"
+  info "从备份恢复数据库：${file}"
+  gzip -dc -- "${file}" | mysql "--defaults-extra-file=${defaults_file}"
+}
+
 apply_database_migrations() {
+  # 先备份再迁移：备份失败直接 die，迁移不会开始。
+  backup_database "pre-migrate"
+  if [[ -n "${UPDATE_STATE_DIR}" ]]; then
+    mkdir -p -- "${UPDATE_STATE_DIR}"
+    printf '%s\n' "${DB_BACKUP_FILE}" > "${UPDATE_STATE_DIR}/db-backup-path"
+    # 迁移可能只做了一半，因此先落标记：有标记就代表数据库需要回滚。
+    : > "${UPDATE_STATE_DIR}/migrations-started"
+  fi
   info "执行数据库迁移。"
   (cd "${APP_DIR}" && pnpm db:migrate)
   if [[ "${RUN_SEED}" == true ]]; then
@@ -1528,8 +1627,264 @@ run_pull_only() {
   info "代码已安全快进到 origin/${BRANCH}；未安装依赖、迁移、构建或重启。"
 }
 
-run_update() {
-  load_runtime_config
+# ---------------------------------------------------------------------------
+# 更新快照与自动回滚（P1-2）：更新前记录 Git 版本、关键配置与构建产物，
+# 任何步骤失败都自动恢复到更新前状态；恢复失败则打印手工恢复命令。
+# ---------------------------------------------------------------------------
+
+snapshot_copy_file() {
+  local src="$1" dest="$2"
+  if [[ -e "${src}" || -L "${src}" ]]; then
+    if [[ ! -f "${src}" || -L "${src}" ]]; then
+      warn "快照跳过非普通文件：${src}"
+      return 0
+    fi
+    cp -a -- "${src}" "${dest}" || return 1
+  fi
+  return 0
+}
+
+snapshot_copy_dir() {
+  local src="$1" dest="$2"
+  [[ -d "${src}" && ! -L "${src}" ]] || return 0
+  cp -a -- "${src}" "${dest}"
+}
+
+# 回滚时只重建 apps/web 与 apps/api 的 dist 还不够：API 依赖 workspace
+# packages 的 dist，若构建中途失败，旧的 node_modules 链接可能指向半新半旧的包。
+snapshot_package_dists() {
+  local dest="$1" src name
+  mkdir -p -- "${dest}" || return 1
+  for src in "${APP_DIR}"/packages/*/dist; do
+    [[ -d "${src}" && ! -L "${src}" ]] || continue
+    name="$(basename "$(dirname "${src}")")"
+    snapshot_copy_dir "${src}" "${dest}/${name}" || return 1
+  done
+}
+
+prune_update_snapshots() {
+  local root="$1" keep="$2" stale
+  while IFS= read -r stale; do
+    [[ -n "${stale}" ]] || continue
+    [[ "${stale}" == "${UPDATE_STATE_DIR}" ]] && continue
+    rm -rf -- "${stale}"
+  done < <(find "${root}" -mindepth 1 -maxdepth 1 -type d -name 'update-*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | tail -n "+$((keep + 1))" | cut -d' ' -f2-)
+}
+
+# 记录更新前状态；回滚只读取这些文件，不再依赖内存变量。
+begin_update_snapshot() {
+  local root state old_commit old_branch failures=0
+  resolve_backup_dir
+  root="${BACKUP_DIR}/update-state"
+  mkdir -p -- "${root}" || die "无法创建更新快照目录：${root}"
+  [[ -d "${root}" && ! -L "${root}" ]] || die "更新快照目录不是普通目录：${root}"
+  chmod 700 -- "${root}"
+  state="${root}/update-$(date '+%Y%m%d-%H%M%S')"
+  mkdir -p -- "${state}" || die "无法创建更新快照：${state}"
+  chmod 700 -- "${state}"
+
+  old_commit="$(git -C "${APP_DIR}" rev-parse HEAD)"
+  old_branch="$(git -C "${APP_DIR}" rev-parse --abbrev-ref HEAD)"
+  [[ -n "${old_commit}" ]] || die "无法记录更新前的 Git commit。"
+  printf '%s\n' "${old_commit}" > "${state}/git-commit"
+  printf '%s\n' "${old_branch}" > "${state}/git-branch"
+  systemctl is-active "${SYSTEMD_UNIT}" > "${state}/service-state" 2>/dev/null || true
+
+  snapshot_copy_file "/etc/systemd/system/${SYSTEMD_UNIT}" "${state}/systemd-unit" || failures=$((failures + 1))
+  snapshot_copy_file "/etc/nginx/sites-available/${NGINX_SITE}" "${state}/nginx-site" || failures=$((failures + 1))
+  snapshot_copy_file "${CONFIG_FILE}" "${state}/deploy-env" || failures=$((failures + 1))
+  snapshot_copy_file "${APP_DIR}/.env" "${state}/app-env" || failures=$((failures + 1))
+  snapshot_copy_dir "${APP_DIR}/apps/web/dist" "${state}/web-dist" || failures=$((failures + 1))
+  snapshot_copy_dir "${APP_DIR}/apps/api/dist" "${state}/api-dist" || failures=$((failures + 1))
+  snapshot_package_dists "${state}/packages" || failures=$((failures + 1))
+  ((failures == 0)) || die "更新前状态快照失败；已中止更新，未做任何改动。"
+
+  UPDATE_STATE_DIR="${state}"
+  export UPDATE_STATE_DIR
+  info "已记录更新前状态：commit ${old_commit}，快照 ${state}。"
+  prune_update_snapshots "${root}" 5
+}
+
+restore_file_from_snapshot() {
+  local src="$1" dest="$2" owner="$3" mode="$4"
+  [[ -f "${src}" ]] || return 0
+  cp -a -- "${src}" "${dest}" || return 1
+  chmod "${mode}" -- "${dest}" || return 1
+  chown "${owner}" -- "${dest}"
+}
+
+restore_dir_from_snapshot() {
+  local src="$1" dest="$2"
+  [[ -d "${src}" ]] || return 0
+  rm -rf -- "${dest}" || return 1
+  cp -a -- "${src}" "${dest}"
+}
+
+restore_package_dists() {
+  local src="$1" dir name
+  [[ -d "${src}" ]] || return 0
+  for dir in "${src}"/*; do
+    [[ -d "${dir}" && ! -L "${dir}" ]] || continue
+    name="$(basename "${dir}")"
+    restore_dir_from_snapshot "${dir}" "${APP_DIR}/packages/${name}/dist" || return 1
+  done
+}
+
+# 本函数只在 if/&& 上下文里调用，errexit 关闭，单个步骤失败也要继续尝试。
+rollback_update() {
+  local old_commit="" old_branch="" service_state="" db_backup="" failures=0
+  if [[ -z "${UPDATE_STATE_DIR}" || ! -d "${UPDATE_STATE_DIR}" ]]; then
+    error "没有可用的更新快照目录，无法自动回滚。"
+    return 1
+  fi
+  if [[ -f "${UPDATE_STATE_DIR}/git-commit" ]]; then
+    old_commit="$(head -n 1 "${UPDATE_STATE_DIR}/git-commit")"
+  fi
+  if [[ -z "${old_commit}" ]]; then
+    error "更新快照中没有 Git commit，无法自动回滚。"
+    return 1
+  fi
+  if [[ -f "${UPDATE_STATE_DIR}/git-branch" ]]; then
+    old_branch="$(head -n 1 "${UPDATE_STATE_DIR}/git-branch")"
+  fi
+  if [[ -f "${UPDATE_STATE_DIR}/service-state" ]]; then
+    service_state="$(head -n 1 "${UPDATE_STATE_DIR}/service-state")"
+  fi
+
+  warn "开始回滚到更新前状态：commit ${old_commit}（分支 ${old_branch:-未记录}）。"
+
+  if ! git -C "${APP_DIR}" reset --hard "${old_commit}"; then
+    error "回滚失败：git reset --hard ${old_commit}"
+    failures=$((failures + 1))
+  fi
+  if ! restore_file_from_snapshot "${UPDATE_STATE_DIR}/deploy-env" "${CONFIG_FILE}" root 600; then
+    error "回滚失败：恢复 ${CONFIG_FILE}"
+    failures=$((failures + 1))
+  fi
+  if ! restore_file_from_snapshot "${UPDATE_STATE_DIR}/app-env" "${APP_DIR}/.env" "${APP_USER}:${APP_USER}" 600; then
+    error "回滚失败：恢复 ${APP_DIR}/.env"
+    failures=$((failures + 1))
+  fi
+  if ! restore_file_from_snapshot "${UPDATE_STATE_DIR}/systemd-unit" "/etc/systemd/system/${SYSTEMD_UNIT}" root 644; then
+    error "回滚失败：恢复 systemd 单元"
+    failures=$((failures + 1))
+  fi
+  if ! restore_file_from_snapshot "${UPDATE_STATE_DIR}/nginx-site" "/etc/nginx/sites-available/${NGINX_SITE}" root 644; then
+    error "回滚失败：恢复 Nginx 站点配置"
+    failures=$((failures + 1))
+  fi
+
+  # 只有真正动过迁移，才需要用更新前的备份把数据库恢复原状。
+  if [[ -f "${UPDATE_STATE_DIR}/migrations-started" ]]; then
+    if [[ -f "${UPDATE_STATE_DIR}/db-backup-path" ]]; then
+      db_backup="$(head -n 1 "${UPDATE_STATE_DIR}/db-backup-path")"
+    fi
+    if [[ -z "${db_backup}" || ! -f "${db_backup}" ]]; then
+      error "回滚失败：找不到迁移前的数据库备份，数据库可能已被部分迁移。"
+      failures=$((failures + 1))
+    elif ! restore_database_backup "${db_backup}"; then
+      error "回滚失败：从 ${db_backup} 恢复数据库"
+      failures=$((failures + 1))
+    else
+      info "数据库已恢复到迁移前状态：${db_backup}"
+    fi
+  fi
+
+  # install_and_build_application 内部用 die（exit）报告失败，因此在 if 上下文里
+  # （errexit 失效）也能被可靠捕获，失败时退回更新前的构建产物。
+  if ! ( set -Eeuo pipefail; install_and_build_application ); then
+    warn "回滚后重新构建失败，改用更新前的构建产物。"
+    if ! restore_dir_from_snapshot "${UPDATE_STATE_DIR}/web-dist" "${APP_DIR}/apps/web/dist"; then
+      error "回滚失败：恢复前端构建产物"
+      failures=$((failures + 1))
+    fi
+    if ! restore_dir_from_snapshot "${UPDATE_STATE_DIR}/api-dist" "${APP_DIR}/apps/api/dist"; then
+      error "回滚失败：恢复 API 构建产物"
+      failures=$((failures + 1))
+    fi
+    if ! restore_package_dists "${UPDATE_STATE_DIR}/packages"; then
+      error "回滚失败：恢复 workspace 包构建产物"
+      failures=$((failures + 1))
+    fi
+  fi
+
+  if ! systemctl daemon-reload; then
+    error "回滚失败：systemctl daemon-reload"
+    failures=$((failures + 1))
+  fi
+  if systemctl is-active --quiet nginx; then
+    if ! nginx -t || ! systemctl reload nginx; then
+      error "回滚失败：Nginx 校验或重载"
+      failures=$((failures + 1))
+    fi
+  fi
+
+  if [[ "${service_state}" == active ]]; then
+    if ! systemctl restart "${SYSTEMD_UNIT}"; then
+      error "回滚失败：重启 ${SYSTEMD_UNIT}"
+      failures=$((failures + 1))
+    elif ! ( set -Eeuo pipefail; wait_for_health ); then
+      error "回滚后健康检查未通过。"
+      failures=$((failures + 1))
+    fi
+  else
+    warn "更新前服务状态为“${service_state:-未知}”，回滚不启动服务。"
+    systemctl stop "${SYSTEMD_UNIT}" >/dev/null 2>&1 || true
+  fi
+
+  if ((failures > 0)); then
+    error "自动回滚有 ${failures} 个步骤失败。"
+    return 1
+  fi
+  if [[ "$(git -C "${APP_DIR}" rev-parse HEAD)" != "${old_commit}" ]]; then
+    error "回滚后 HEAD 不是更新前的 commit。"
+    return 1
+  fi
+  info "自动回滚完成，当前 commit ${old_commit}。"
+  return 0
+}
+
+print_manual_recovery() {
+  local old_commit="" db_backup=""
+  if [[ -f "${UPDATE_STATE_DIR}/git-commit" ]]; then
+    old_commit="$(head -n 1 "${UPDATE_STATE_DIR}/git-commit")"
+  fi
+  if [[ -f "${UPDATE_STATE_DIR}/db-backup-path" ]]; then
+    db_backup="$(head -n 1 "${UPDATE_STATE_DIR}/db-backup-path")"
+  fi
+  cat <<EOF
+
+自动回滚未完全成功。请按下面的命令手工恢复，并逐条核对输出：
+
+  # 1) 回到更新前的代码版本
+  sudo git -C ${APP_DIR} reset --hard ${old_commit:-<更新前的 commit>}
+
+  # 2) 恢复部署配置、应用环境文件与 systemd/Nginx 配置
+  sudo cp -a ${UPDATE_STATE_DIR}/deploy-env ${CONFIG_FILE}
+  sudo cp -a ${UPDATE_STATE_DIR}/app-env ${APP_DIR}/.env
+  sudo chown ${APP_USER}:${APP_USER} ${APP_DIR}/.env && sudo chmod 600 ${APP_DIR}/.env
+  sudo cp -a ${UPDATE_STATE_DIR}/systemd-unit /etc/systemd/system/${SYSTEMD_UNIT}
+  sudo cp -a ${UPDATE_STATE_DIR}/nginx-site /etc/nginx/sites-available/${NGINX_SITE}
+
+  # 3) 恢复数据库（-p 会提示输入密码，不要把密码写进命令行）
+  gunzip -c ${db_backup:-<迁移前的备份文件>} | sudo mysql -h ${MYSQL_HOST} -P ${MYSQL_PORT} -u ${MYSQL_USER} -p ${MYSQL_DATABASE}
+
+  # 4) 用旧代码重建并重启
+  sudo -u ${APP_USER} bash -lc "cd ${APP_DIR} && pnpm install --frozen-lockfile && pnpm build"
+  sudo systemctl daemon-reload && sudo nginx -t && sudo systemctl reload nginx
+  sudo systemctl restart ${SYSTEMD_UNIT}
+
+  # 5) 验证
+  curl -fsS http://127.0.0.1:${API_PORT}/api/health
+
+  备份目录: ${BACKUP_DIR:-${BACKUP_DIR_DEFAULT}}
+  本次快照: ${UPDATE_STATE_DIR:-未创建}
+
+EOF
+}
+
+update_apply_steps() {
+  # 在子 shell 中执行：这里的 die/失败只结束子 shell，由 run_update 统一回滚。
   install_base_dependencies
   install_node_pnpm
   ensure_service_user
@@ -1557,7 +1912,31 @@ run_update() {
   restart_application
   verify_public_proxy
   ensure_files_certificate
-  info "拉取并更新完成。"
+}
+
+run_update() {
+  load_runtime_config
+
+  # 先落快照，再改任何东西：构建、迁移、重启、健康检查任一步失败都可回滚。
+  begin_update_snapshot
+
+  local rc=0
+  set +e
+  ( set -Eeuo pipefail; update_apply_steps )
+  rc=$?
+  set -e
+  if ((rc == 0)); then
+    info "拉取并更新完成。"
+    return 0
+  fi
+
+  error "更新失败（退出码 ${rc}），开始自动回滚。"
+  if rollback_update; then
+    error "更新未完成；已自动回滚到更新前状态（快照 ${UPDATE_STATE_DIR}）。"
+  else
+    print_manual_recovery
+  fi
+  exit 1
 }
 
 run_configure() {
@@ -1646,7 +2025,9 @@ run_migrate() {
   command -v pnpm >/dev/null 2>&1 || die "缺少 pnpm，请先运行 update 或 first。"
   [[ -f "${APP_DIR}/package.json" ]] || die "应用目录不完整。"
   verify_database_connection
-  (cd "${APP_DIR}" && pnpm db:migrate)
+  RUN_SEED=false
+  # 走同一入口：先做迁移前备份，再执行迁移。
+  apply_database_migrations
   if systemctl cat "${SYSTEMD_UNIT}" >/dev/null 2>&1; then
     restart_application
   fi

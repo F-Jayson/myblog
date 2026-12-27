@@ -15,14 +15,14 @@ sudo ./deploy/manage.sh
 | --- | --- |
 | `first` | 收集配置与管理员密码，安装依赖，克隆代码，准备数据库，安装项目依赖、迁移、可选 seed、构建，并创建/启动 systemd 和 Nginx；可选申请 SSL。 |
 | `pull` | 仅安全拉取并快进远程代码，并把 `apps/portal` 同步到 `/var/www/portal`；不安装依赖、不迁移、不构建、不重启。 |
-| `update` | 安全拉取，安装系统与 Node/pnpm 依赖，验证数据库，安装项目依赖、迁移、构建、更新服务/Nginx 并重启。 |
+| `update` | 安全拉取，安装系统与 Node/pnpm 依赖，验证数据库，安装项目依赖、构建、迁移、更新服务/Nginx 并重启；改动前先落快照，任一步失败会自动回滚（见“更新失败自动回滚”）。 |
 | `configure` | 重新收集并应用部署和数据库配置（包括数据库密码）；安装依赖、准备/验证数据库、迁移、构建、更新服务/Nginx 并重启。 |
 | `status` | 查看 API、Nginx、本地健康检查和存在时的 Certbot 定时器状态。 |
 | `start` | 启动 API 并等待健康检查成功。 |
 | `stop` | 停止 API。 |
 | `restart` | 重启 API 并等待健康检查成功。 |
 | `logs` | 跟随查看 API 的 systemd 日志。 |
-| `migrate` | 单独验证数据库并执行迁移；若 systemd 服务已存在，随后会重启 API。 |
+| `migrate` | 单独验证数据库，先做迁移前备份再执行迁移；若 systemd 服务已存在，随后会重启 API。 |
 | `ssl` | 申请/续用 Let's Encrypt 证书，启用 HTTPS 和自动续期，并执行续期演练。 |
 
 不带命令时脚本显示交互菜单。常规发布使用 `update`；只想取得远程代码且不影响线上运行时使用 `pull`。
@@ -72,7 +72,7 @@ docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E 'python|node|temur
 /etc/jayson-blog/deploy.env
 ```
 
-脚本创建 `/etc/jayson-blog` 时设为 `700`，并将该文件设为 `600`。它保存应用路径、仓库、分支、域名、端口、运行用户、数据库模式和数据库非敏感连接参数；数据库密码、令牌和私钥不会写入其中。
+脚本创建 `/etc/jayson-blog` 时设为 `700`，并将该文件设为 `600`。它保存应用路径、仓库、分支、域名、端口、运行用户、数据库模式、数据库非敏感连接参数，以及可选的 `BACKUP_DIR`（默认 `/var/backups/jayson-blog`）和 `BACKUP_KEEP`（默认 7，范围 1–100）；数据库密码、令牌和私钥不会写入其中。
 
 应用运行时配置位于：
 
@@ -98,7 +98,21 @@ docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E 'python|node|temur
 
 上传文件位于 `<APP_DIR>/uploads`，用户空间位于 `<APP_DIR>/uploads/user-space`，管理员网盘文件位于 `<APP_DIR>/uploads/admin-drive`。脚本会为服务用户创建和授权这些目录；更新、重新配置和同步时不得删除它们或 `.env`。
 
-`update` 与 `configure` 都运行 `pnpm install --frozen-lockfile`、`pnpm db:migrate` 和 `pnpm build`。迁移可能修改线上数据结构，务必在执行前备份数据库并选择合适维护窗口。
+`update` 会在改动任何文件前记录 Git commit、systemd/Nginx 配置、两处环境文件和构建产物快照；迁移开始前强制生成数据库备份，任何一步失败都会自动回滚。`configure` 仍会运行 `pnpm install --frozen-lockfile`、`pnpm db:migrate` 和 `pnpm build`，但它是重新配置流程，不具备 `update` 的整站自动回滚。迁移可能修改线上数据结构，务必选择合适维护窗口；云数据库还应同时启用厂商快照。
+
+## 更新失败自动回滚
+
+执行 `sudo ./deploy/manage.sh update` 时，脚本会先把更新前状态写到 `/var/backups/jayson-blog/update-state/update-<时间>/`（目录权限 `700`，默认保留最近 5 份）：
+
+- Git commit 与分支、服务当前是否 active；
+- systemd 单元、Nginx 站点配置、`/etc/jayson-blog/deploy.env`、`<APP_DIR>/.env`；
+- `apps/web/dist`、`apps/api/dist` 以及各 workspace `packages/*/dist`。
+
+迁移开始前还会生成 `pre-migrate-<时间>.sql.gz`（权限 `600`，保留最近 `BACKUP_KEEP` 份）。保留策略只匹配脚本生成的 `pre-migrate-*.sql.gz`，不会删除手工放进同一目录的 dump。
+
+更新过程中任一步失败，脚本会依次尝试：`git reset --hard` 回到旧 commit、恢复配置与构建产物、按需从迁移前备份恢复数据库、`daemon-reload`/Nginx 校验重载、按更新前状态重启服务并做健康检查。回滚后若重新构建失败，会退回快照里的旧 dist。若自动回滚仍有步骤失败，脚本会打印逐条可复制的手工恢复命令，并以非零状态退出。
+
+注意：数据库回滚是整库覆盖，迁移开始后到回滚之间产生的真实写入会丢失；`uploads/` 和持久化文件不会被删除或恢复。`configure` 和 `first` 不提供同样的整站回滚。首次使用前请在一台可丢弃的演练机验证 `mysqldump`/`mysql` 客户端、备份目录磁盘空间和 systemd 单元路径。
 
 ## 服务与 Nginx
 
@@ -136,7 +150,7 @@ sudo certbot renew --dry-run
 
 ## 备份与恢复
 
-每次 `update`、`migrate`、大版本升级或数据库配置调整前，至少备份数据库和上传目录：
+`update` 和 `migrate` 会在迁移前自动创建 `pre-migrate-*.sql.gz`；`update` 还会保存更新快照。手工发布、大版本升级或数据库配置调整前，仍建议额外备份数据库和上传目录：
 
 ```bash
 sudo mysqldump --single-transaction --routines --triggers -u <db_user> -p <db_name> > jayson-blog-$(date +%F).sql

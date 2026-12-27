@@ -3906,7 +3906,7 @@ async function sendPublicDriveFile(req: Request, res: Response, next: NextFuncti
 				if (req.method === "HEAD") { res.status(401).end(); return; }
 				const passwordHint = file.accessPasswordHint?.trim() ?? "";
 				if ((req.header("accept") ?? "").includes("text/html")) {
-					res.status(200).type("html").setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'").send(drivePasswordPage(passwordHint));
+					res.status(200).type("html").setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'").send(drivePasswordPage(passwordHint, token));
 					return;
 				}
 				res.status(401).json({ locked: true, error: "需要访问密码", ...(passwordHint ? { passwordHint } : {}) });

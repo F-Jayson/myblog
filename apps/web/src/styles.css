@@ -492,6 +492,11 @@ img { display: block; max-width: 100%; }
 .anonymous-fields input, .anonymous-fields select { width: 100%; min-height: 2.25rem; padding: .42rem .6rem; border: 1px solid var(--line); border-radius: .48rem; outline: 0; background: var(--card-bg-solid); color: var(--deep-text); font-size: .74rem; }
 .comment-editor-shell { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: .6rem; background: var(--card-bg-solid); }
 .comment-editor-shell .fa-md-editor-bridge { min-height: 12rem; }
+.comment-editor-shell .comment-editor-slot { min-height: 12rem; }
+/* [P1-7] 编辑器 chunk 加载期间 / 加载失败时的占位与降级文本框：高度对齐 md-editor，避免布局跳动 */
+.comment-editor-loading { display: flex; align-items: center; justify-content: center; gap: .4rem; min-height: 12rem; color: var(--faint-text); font-size: .7rem; }
+.comment-editor-fallback { display: block; width: 100%; min-height: 12rem; padding: .7rem .8rem; border: 0; outline: 0; background: transparent; color: var(--deep-text); font: inherit; font-size: .78rem; line-height: 1.65; resize: vertical; }
+.comment-editor-fallback::placeholder { color: var(--faint-text); }
 .comment-editor-shell .md-editor { --md-color: var(--deep-text); --md-bk-color: var(--card-bg-solid); --md-border-color: var(--line); --md-theme-color: var(--primary); min-height: 12rem; border: 0; border-radius: .6rem; }
 .comment-editor-shell .md-editor-toolbar-wrapper { border-bottom-color: var(--line); }
 .comment-editor-shell .md-editor-content { min-height: 9rem; }
@@ -543,6 +548,9 @@ img { display: block; max-width: 100%; }
 .comment-empty span { color: var(--muted-text); }
 .comments-disabled svg, .comment-empty svg { color: var(--primary); }
 .spin { animation: comment-spin .8s linear infinite; }
+/* 路由级分包后的加载占位（App.tsx RouteLoading）：保持卡片外观，不出现空白页 */
+.route-loading { display: flex; align-items: center; justify-content: center; gap: .45rem; min-height: 12rem; padding: 3rem 1rem; color: var(--faint-text); }
+.route-loading span { font-size: .75rem; }
 @keyframes comment-spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 767px) {

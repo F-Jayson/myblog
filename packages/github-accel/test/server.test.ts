@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { IncomingMessage, Server } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { describe, it } from "node:test";
 
 import { DiskCache } from "../src/cache.ts";
 import { readConfig, type AccelConfig } from "../src/config.ts";
 import { ProxyError, type UpstreamFetcher } from "../src/proxy.ts";
+import { AccessGuard } from "../src/ratelimit.ts";
 import { createApp, VERSION, type AppDependencies } from "../src/server.ts";
 import { createTicket } from "../src/ticket.ts";
 
@@ -175,6 +177,67 @@ describe("基础路由", () => {
 		await withApp(async (app) => {
 			const response = await fetch(app.base + "/api/releases/onlyowner");
 			assert.equal(response.status, 404);
+		});
+	});
+});
+
+describe("资源保护", () => {
+	it("/api/releases 与下载共用 AccessGuard，超限后返回 429", async () => {
+		const guard = new AccessGuard({ perMinute: 1, concurrencyPerIp: 1, maxConcurrency: 2 });
+		await withApp(async (app) => {
+			// 路径不完整也没关系：先校验闸门，再校验 owner/repo；第一次 404 会消耗额度。
+			const first = await fetch(app.base + "/api/releases/only-one-segment");
+			assert.equal(first.status, 404);
+			const second = await fetch(app.base + "/api/releases/only-one-segment");
+			assert.equal(second.status, 429);
+			assert.equal(second.headers.get("retry-after") !== null, true);
+		}, {}, { guard });
+	});
+
+	it("缓存命中时客户端不读，连接在空闲超时后关闭并释放并发槽", { timeout: 5_000 }, async () => {
+		const source = new PassThrough();
+		const guard = new AccessGuard({ perMinute: 30, concurrencyPerIp: 1, maxConcurrency: 2 });
+		const cache = {
+			async read() {
+				return {
+					key: "fake",
+					meta: {
+						fileName: "big.zip",
+						contentType: "application/zip",
+						etag: "",
+						lastModified: "",
+						size: 64 * KIB,
+						storedAt: Date.now(),
+					},
+					binPath: "",
+				};
+			},
+			openReadStream() {
+				// 只写一块但不结束：模拟缓存命中后客户端一直不读，响应永远走不完。
+				source.write(Buffer.alloc(64 * KIB));
+				return source;
+			},
+		} as unknown as DiskCache;
+
+		await withApp(async (app) => {
+			const port = Number(new URL(app.base).port);
+			const socket = connect(port, "127.0.0.1");
+			await new Promise<void>((resolve, reject) => {
+				socket.once("connect", resolve);
+				socket.once("error", reject);
+			});
+			socket.write(
+				"GET /download?url=" + encodeURIComponent(DOWNLOAD_URL) + " HTTP/1.1\r\n"
+				+ "Host: localhost\r\nConnection: close\r\n\r\n",
+			);
+			// 连接建立后先确认并发额度确实被占住，再等空闲超时把它释放。
+			await waitFor(async () => guard.stats.active === 1, 1_000);
+			await waitFor(async () => guard.stats.active === 0, 2_000);
+			socket.destroy();
+		}, { ACCEL_ALLOW_PUBLIC: "true", ACCEL_GUEST_BYTES_PER_SECOND: "0" }, {
+			cache,
+			guard,
+			cacheHitTimeoutMs: 100,
 		});
 	});
 });
