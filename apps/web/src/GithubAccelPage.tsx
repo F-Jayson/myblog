@@ -17,6 +17,7 @@ import { Link } from "react-router-dom";
 import { createGithubClone, createGithubDownload, fetchGithubAccelConfig, fetchGithubReleases, probeGithubDownload, resolveGithubInput } from "./api";
 import { useAuth } from "./auth";
 import { GithubChunkError, downloadGithubFileInChunks, type GithubChunkProgress } from "./chunkedDownload";
+import { startGithubDownloadStream } from "./githubDownloadStream";
 import {
 	GITHUB_ACCEL_DEFAULT_RATES,
 	GITHUB_INPUT_EXAMPLES,
@@ -394,14 +395,19 @@ export default function GithubAccelPage() {
 				setDownloadError(failure);
 				return;
 			}
+			if (await startGithubDownloadStream(ticket.downloadPath, fileName)) {
+				setDownloadNote("已交给浏览器原生下载，下载条会实时显示进度；页面可以继续使用。");
+				return;
+			}
 			const validUntil = clockOf(ticket.expiresAt);
 			setDownloadNote(validUntil ? "下载链接已签发，本次链接在 " + validUntil + " 前有效。" : "");
 			// 按 9.5 MiB 顺序取 Range：绕过 CDN 对单请求的 10 MB 后限速。
 			const parts: BlobPart[] = [];
-			setDownloadProgress({ downloaded: 0, chunks: 0 });
+			setDownloadProgress({ downloaded: 0, chunks: 0, index: 0 });
 			const result = await downloadGithubFileInChunks(ticket.downloadPath, {
+				concurrency: 3,
 				onChunk: (chunk, info) => {
-					parts.push(chunk);
+					parts[info.index] = chunk;
 					// 每个分片到达后立即提交一次，避免连续 await 把进度更新批量压到下载结束。
 					flushSync(() => setDownloadProgress(info));
 				},

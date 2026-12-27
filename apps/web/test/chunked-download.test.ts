@@ -127,4 +127,41 @@ describe("GitHub 分片下载", () => {
 			{ downloaded: 10, totalBytes: 10 },
 		]);
 	});
+
+	test("拿到总大小后可以并发下载，并按 index 组装", async () => {
+		const parts: number[][] = [];
+		const progress: Array<{ index: number; downloaded: number }> = [];
+		let active = 0;
+		let maxActive = 0;
+		const fetcher = async (_input: RequestInfo | URL, init?: RequestInit) => {
+			const range = new Headers(init?.headers).get("range") ?? "";
+			active += 1;
+			maxActive = Math.max(maxActive, active);
+			await new Promise((resolve) => setTimeout(resolve, range === "bytes=4-7" ? 20 : 5));
+			active -= 1;
+			const chunks: Record<string, number[]> = {
+				"bytes=0-3": [1, 2, 3, 4],
+				"bytes=4-7": [5, 6, 7, 8],
+				"bytes=8-9": [9, 10],
+			};
+			const bodyBytes = Uint8Array.from(chunks[range] ?? []);
+			const contentRange = range === "bytes=0-3" ? "bytes 0-3/10" : range === "bytes=4-7" ? "bytes 4-7/10" : "bytes 8-9/10";
+			return new Response(bodyBytes, { status: 206, headers: { "content-range": contentRange } });
+		};
+
+		const result = await downloadGithubFileInChunks("https://example.test/file", {
+			chunkSize: 4,
+			concurrency: 2,
+			fetcher,
+			onChunk: (chunk, info) => {
+				parts[info.index] = [...chunk];
+				progress.push({ index: info.index, downloaded: info.downloaded });
+			},
+		});
+
+		assert.deepEqual(result, { bytes: 10, chunks: 3 });
+		assert.deepEqual(parts.flat(), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+		assert.deepEqual(progress.map((item) => item.index), [0, 2, 1]);
+		assert.equal(maxActive, 2);
+	});
 });
