@@ -543,6 +543,22 @@ export default function GithubAccelPage() {
 
 			<p className="github-accel-lead">文件由加速节点直传浏览器，本站只做签名与跳转。</p>
 
+			{downloadProgress ? (
+				<div className="github-accel-progress is-floating" role="status" aria-live="polite">
+					<div className="github-accel-progress-head">
+						<strong>{downloadPercent === null ? "正在分片下载" : `正在分片下载 ${downloadPercent}%`}</strong>
+						<span>
+							{formatBytes(downloadProgress.downloaded)}
+							{downloadProgress.totalBytes ? ` / ${formatBytes(downloadProgress.totalBytes)}` : ""}
+						</span>
+					</div>
+					{downloadProgress.totalBytes ? <progress max={downloadProgress.totalBytes} value={downloadProgress.downloaded} /> : <progress />}
+					<p className="github-accel-progress-meta">
+						{downloadProgress.chunks > 0 ? `第 ${downloadProgress.chunks} 片` : "正在接收第 1 片"} · 页面进度会实时更新；浏览器自带下载条会在合并完成后出现。
+					</p>
+				</div>
+			) : null}
+
 			{!featureEnabled ? <p className="user-tool-error" role="alert"><CircleAlert size={15} /> 站点已关闭 GitHub 加速下载功能。</p> : null}
 
 			{showRoutePicker ? (
@@ -700,21 +716,6 @@ export default function GithubAccelPage() {
 						</button>
 						<span className="github-accel-hint">{actionsEnabled ? "由加速节点直传，分片下载会自动合并。" : status.detail}</span>
 					</div>
-					{downloadProgress ? (
-						<div className="github-accel-progress" role="status" aria-live="polite">
-							<div className="github-accel-progress-head">
-								<strong>{downloadPercent === null ? "正在分片下载" : `正在分片下载 ${downloadPercent}%`}</strong>
-								<span>
-									{formatBytes(downloadProgress.downloaded)}
-									{downloadProgress.totalBytes ? ` / ${formatBytes(downloadProgress.totalBytes)}` : ""}
-								</span>
-							</div>
-							{downloadProgress.totalBytes ? <progress max={downloadProgress.totalBytes} value={downloadProgress.downloaded} /> : <progress />}
-							<p className="github-accel-progress-meta">
-								{downloadProgress.chunks > 0 ? `第 ${downloadProgress.chunks} 片` : "正在接收第 1 片"} · 页面进度会实时更新；浏览器自带下载条会在合并完成后出现。
-							</p>
-						</div>
-					) : null}
 				</section>
 			) : null}
 

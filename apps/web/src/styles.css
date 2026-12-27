@@ -1853,9 +1853,20 @@ body { font-family: var(--site-body-font, system-ui, sans-serif); }
 .github-accel-progress progress::-webkit-progress-value { border-radius: 999px; background: var(--primary); }
 .github-accel-progress progress::-moz-progress-bar { border-radius: 999px; background: var(--primary); }
 .github-accel-progress-meta { margin: 0; color: var(--faint-text); font-size: .69rem; line-height: 1.45; }
+.github-accel-progress.is-floating {
+	position: fixed;
+	right: 1rem;
+	bottom: 1rem;
+	z-index: 90;
+	width: min(24rem, calc(100vw - 2rem));
+	margin: 0;
+	box-shadow: 0 16px 44px color-mix(in srgb, #000 24%, transparent);
+	backdrop-filter: blur(10px);
+}
 
 @media (max-width: 700px) {
 	.github-accel-routes { padding: .72rem .75rem; }
 	.github-accel-route-option { grid-template-columns: auto minmax(0, 1fr); }
 	.github-accel-route-latency { grid-column: 2; text-align: left; }
+	.github-accel-progress.is-floating { right: .75rem; bottom: .75rem; left: .75rem; width: auto; }
 }
