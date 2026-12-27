@@ -1,4 +1,7 @@
-const STREAM_SCOPE = "/__github_download__/";
+// 页面在 /tools/github，Service Worker 必须控制这个页面才能接管下载导航。
+// 因此注册在 /tools/ 下，下载地址也用同一作用域内的前缀。
+const SW_SCOPE = "/tools/";
+const STREAM_SCOPE = "/tools/__github_download__/";
 const SW_URL = "/github-download-sw.js";
 
 /** 只对 Chromium 桌面/Android 启用；Safari、Firefox 继续走 Blob 合并。 */
@@ -33,7 +36,7 @@ function waitForController(timeoutMs = 1500): Promise<void> {
 export async function startGithubDownloadStream(ticketPath: string, fileName: string): Promise<boolean> {
 	if (!supportsGithubDownloadStream()) return false;
 	try {
-		await navigator.serviceWorker.register(SW_URL, { scope: STREAM_SCOPE });
+		await navigator.serviceWorker.register(SW_URL, { scope: SW_SCOPE });
 		await navigator.serviceWorker.ready;
 		await waitForController();
 		const health = await fetch(`${STREAM_SCOPE}health?ts=${Date.now()}`, { cache: "no-store" });

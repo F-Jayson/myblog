@@ -1,4 +1,4 @@
-const SCOPE_PREFIX = "/__github_download__";
+const SCOPE_PREFIX = "/tools/__github_download__";
 const CHUNK_SIZE = 9_961_472;
 const CONCURRENCY = 3;
 const MAX_RETRIES = 2;
