@@ -52,10 +52,9 @@ export async function startGithubDownloadStream(ticketPath: string, fileName: st
 		const url = new URL(`${STREAM_SCOPE}download`, window.location.origin);
 		url.searchParams.set("ticket", ticketPath);
 		url.searchParams.set("name", fileName);
-		const anchor = document.createElement("a");
-		anchor.href = url.toString();
-		anchor.download = fileName;
-		anchor.rel = "noopener";
+	const anchor = document.createElement("a");
+	anchor.href = url.toString();
+	anchor.rel = "noopener";
 		anchor.style.display = "none";
 		document.body.append(anchor);
 		anchor.click();
