@@ -12,10 +12,11 @@ import {
 	UserRound,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 import { createGithubClone, createGithubDownload, fetchGithubAccelConfig, fetchGithubReleases, probeGithubDownload, resolveGithubInput } from "./api";
 import { useAuth } from "./auth";
-import { GithubChunkError, downloadGithubFileInChunks } from "./chunkedDownload";
+import { GithubChunkError, downloadGithubFileInChunks, type GithubChunkProgress } from "./chunkedDownload";
 import {
 	GITHUB_ACCEL_DEFAULT_RATES,
 	GITHUB_INPUT_EXAMPLES,
@@ -246,7 +247,7 @@ export default function GithubAccelPage() {
 	const [downloading, setDownloading] = useState("");
 	const [downloadError, setDownloadError] = useState("");
 	const [downloadNote, setDownloadNote] = useState("");
-	const [downloadProgress, setDownloadProgress] = useState<{ downloaded: number; chunks: number } | null>(null);
+	const [downloadProgress, setDownloadProgress] = useState<GithubChunkProgress | null>(null);
 	const [routeChoice, setRouteChoice] = useState<string>(() => readStoredRouteChoice());
 	const [routeProbes, setRouteProbes] = useState<GithubRouteProbe[]>([]);
 	const [routeProbing, setRouteProbing] = useState(false);
@@ -400,7 +401,8 @@ export default function GithubAccelPage() {
 			const result = await downloadGithubFileInChunks(ticket.downloadPath, {
 				onChunk: (chunk, info) => {
 					parts.push(chunk);
-					setDownloadProgress(info);
+					// 每个分片到达后立即提交一次，避免连续 await 把进度更新批量压到下载结束。
+					flushSync(() => setDownloadProgress(info));
 				},
 			});
 			const objectUrl = URL.createObjectURL(new Blob(parts, { type: "application/octet-stream" }));
@@ -493,6 +495,9 @@ export default function GithubAccelPage() {
 	} else if (activeRoute) {
 		routeSummary = `已固定使用 ${activeRoute.id}。下载和克隆将使用这条线路。`;
 	}
+	const downloadPercent = downloadProgress?.totalBytes
+		? Math.min(100, Math.round((downloadProgress.downloaded / downloadProgress.totalBytes) * 100))
+		: null;
 
 	return (
 		<section className="card content-card user-tool-page github-accel-page">
@@ -694,6 +699,19 @@ export default function GithubAccelPage() {
 						</button>
 						<span className="github-accel-hint">{actionsEnabled ? "由加速节点直传，分片下载会自动合并。" : status.detail}</span>
 					</div>
+					{downloadProgress ? (
+						<div className="github-accel-progress" role="status" aria-live="polite">
+							<div className="github-accel-progress-head">
+								<strong>{downloadPercent === null ? "正在分片下载" : `正在分片下载 ${downloadPercent}%`}</strong>
+								<span>
+									{formatBytes(downloadProgress.downloaded)}
+									{downloadProgress.totalBytes ? ` / ${formatBytes(downloadProgress.totalBytes)}` : ""}
+								</span>
+							</div>
+							{downloadProgress.totalBytes ? <progress max={downloadProgress.totalBytes} value={downloadProgress.downloaded} /> : <progress />}
+							<p className="github-accel-progress-meta">第 {downloadProgress.chunks} 片 · 页面进度会实时更新；浏览器自带下载条会在合并完成后出现。</p>
+						</div>
+					) : null}
 				</section>
 			) : null}
 
@@ -759,11 +777,6 @@ export default function GithubAccelPage() {
 				</>
 			) : null}
 
-			{downloadProgress ? (
-				<p className="user-tool-message" role="status">
-					分片下载中：已下载 {formatBytes(downloadProgress.downloaded)}，第 {downloadProgress.chunks} 片。
-				</p>
-			) : null}
 			{downloadNote ? <p className="user-tool-message" role="status">{downloadNote}</p> : null}
 			{downloadError ? <p className="user-tool-error" role="alert">{downloadError}</p> : null}
 

@@ -82,6 +82,7 @@ interface AppContext {
 function corsHeaders(): Record<string, string> {
 	return {
 		"access-control-allow-origin": "*",
+		"access-control-expose-headers": "content-range, content-length, content-disposition, accept-ranges",
 		"x-content-type-options": "nosniff",
 	};
 }

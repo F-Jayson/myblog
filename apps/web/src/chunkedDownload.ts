@@ -30,6 +30,7 @@ export class GithubChunkError extends Error {
 export interface GithubChunkProgress {
 	readonly downloaded: number;
 	readonly chunks: number;
+	readonly totalBytes?: number;
 }
 
 export interface GithubChunkedDownloadOptions {
@@ -93,6 +94,7 @@ export async function downloadGithubFileInChunks(
 	let start = 0;
 	let bytes = 0;
 	let chunks = 0;
+	let totalBytes: number | undefined;
 
 	for (;;) {
 		if (options.signal?.aborted) {
@@ -123,6 +125,12 @@ export async function downloadGithubFileInChunks(
 			await response.body?.cancel().catch(() => undefined);
 			throw new GithubChunkError("服务器返回的分片超过请求大小，请改用普通下载。", "CHUNK_TOO_LARGE", 206);
 		}
+		const contentRange = response.headers.get("content-range");
+		const totalMatch = contentRange?.match(/\/(\d+)\s*$/u);
+		if (totalMatch) {
+			const parsedTotal = Number(totalMatch[1]);
+			if (Number.isFinite(parsedTotal) && parsedTotal > 0) totalBytes = parsedTotal;
+		}
 		const chunk = new Uint8Array(await response.arrayBuffer());
 		if (chunk.byteLength === 0) {
 			throw new GithubChunkError("服务器返回了空分片，下载已中止。", "EMPTY_CHUNK", 206);
@@ -132,7 +140,7 @@ export async function downloadGithubFileInChunks(
 		}
 		bytes += chunk.byteLength;
 		chunks += 1;
-		await options.onChunk?.(chunk, { downloaded: bytes, chunks });
+		await options.onChunk?.(chunk, { downloaded: bytes, chunks, totalBytes });
 		if (chunk.byteLength < chunkSize) return { bytes, chunks };
 		start += chunk.byteLength;
 	}

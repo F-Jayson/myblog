@@ -128,6 +128,7 @@ describe("基础路由", () => {
 			assert.match(response.headers.get("content-type") ?? "", /application\/json/u);
 			assert.equal(response.headers.get("x-content-type-options"), "nosniff");
 			assert.equal(response.headers.get("access-control-allow-origin"), "*");
+			assert.equal(response.headers.get("access-control-expose-headers"), "content-range, content-length, content-disposition, accept-ranges");
 			assert.deepEqual(await response.json(), {
 				ok: true,
 				version: VERSION,

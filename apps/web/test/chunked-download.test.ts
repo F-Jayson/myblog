@@ -106,4 +106,25 @@ describe("GitHub 分片下载", () => {
 		);
 		assert.equal(calls, 2);
 	});
+
+	test("从 Content-Range 解析文件总大小", async () => {
+		const responses = [
+			new Response(body(1, 2, 3, 4), { status: 206, headers: { "content-range": "bytes 0-3/10" } }),
+			new Response(body(5, 6, 7, 8), { status: 206, headers: { "content-range": "bytes 4-7/10" } }),
+			new Response(body(9, 10), { status: 206, headers: { "content-range": "bytes 8-9/10" } }),
+		];
+		const progress: Array<{ downloaded: number; totalBytes?: number }> = [];
+		await downloadGithubFileInChunks("https://example.test/file", {
+			chunkSize: 4,
+			fetcher: async () => responses.shift() ?? new Response(null, { status: 500 }),
+			onChunk: (_chunk, info) => {
+				progress.push({ downloaded: info.downloaded, totalBytes: info.totalBytes });
+			},
+		});
+		assert.deepEqual(progress, [
+			{ downloaded: 4, totalBytes: 10 },
+			{ downloaded: 8, totalBytes: 10 },
+			{ downloaded: 10, totalBytes: 10 },
+		]);
+	});
 });
