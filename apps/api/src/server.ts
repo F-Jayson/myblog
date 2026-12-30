@@ -1009,8 +1009,8 @@ app.post("/api/tools/puml/render", async (req: Request, res: Response, next: Nex
 	}
 });
 
-// LLM 指纹检测：参考库懒加载、手动评分与 API 实测。路由模块自行处理
-// 输入校验、公网 HTTPS 校验、每 IP 限流和错误响应，且不把密钥或回答写入审计。
+// LLM 指纹检测：参考库懒加载与手动评分。路由模块自行处理
+// 输入校验、每 IP 限流和错误响应；回答内容不写入审计。
 const llmFingerprintTool = createLlmFingerprintTool();
 app.use("/api/tools/llm-fingerprint", llmFingerprintTool.router);
 

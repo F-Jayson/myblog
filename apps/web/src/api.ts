@@ -3,7 +3,7 @@ import { getBrowserFingerprint, getCachedFingerprint, getOrCreateDeviceId } from
 import { absoluteMediaUrl } from "./media";
 import type { AuthorHeatmap, AuthorProfile, AuthorProfilePayload, ChangelogEntry, ClipboardContentType, CommentRecord, CommentSettings, CompilerRunRequest, CompilerRunResult, EmojiSticker, FeatureSettings, FeedbackSettings, GameLeaderboard, GameScoreResult, GamesHome, ManagedPage, ManagedPageKey, Paginated, Post, PostSummary, PublicUser, SiteData, StorageMigrationRecord, UserClipboard, UserSpaceStats, UserStorageItem } from "./types";
 import type { GithubAccelConfig, GithubAccelRates, GithubAccelRoute, GithubCloneInfo, GithubDownloadTicket, GithubRelease, GithubReleaseAsset, GithubResolved } from "./githubAccel";
-import type { LlmFingerprintAnalysis, LlmFingerprintDetectInput, LlmFingerprintDetectResult, LlmFingerprintStatus, ManualOutput } from "./llmFingerprint";
+import type { LlmFingerprintAnalysis, LlmFingerprintStatus, ManualOutput } from "./llmFingerprint";
 
 export type PublicResourcePayload = {
 	locked?: boolean;
@@ -1103,18 +1103,6 @@ export async function createGithubClone(owner: string, repo: string, routeId?: s
 	return normalizeGithubClone(await jsonRequest<unknown>("/api/tools/github/clone", "POST", body));
 }
 
-export class LlmFingerprintApiError extends Error {
-	status: number;
-	code: string;
-
-	constructor(message: string, status: number, code = "") {
-		super(message);
-		this.name = "LlmFingerprintApiError";
-		this.status = status;
-		this.code = code;
-	}
-}
-
 /** 查询指纹库状态；首次请求会触发服务端懒加载参考数据。 */
 export async function getLlmFingerprintStatus(): Promise<LlmFingerprintStatus> {
 	return request<LlmFingerprintStatus>("/api/tools/llm-fingerprint/status");
@@ -1128,63 +1116,6 @@ export async function scoreLlmFingerprint(outputs: ManualOutput[]): Promise<LlmF
 		60_000,
 	);
 	return payload.analysis;
-}
-
-/**
- * 让本站后端代调上游模型并做流式数字指纹检测。
- * 不经过通用的 request 封装：它固定 15 秒超时且不接受外部取消信号。
- * API Key 只存在于本次请求体里，不写本地存储、不进入日志或错误文案。
- */
-export async function detectLlmFingerprint(
-	input: LlmFingerprintDetectInput,
-	options: { signal?: AbortSignal; timeoutMs?: number } = {},
-): Promise<LlmFingerprintDetectResult> {
-	const controller = new AbortController();
-	let timedOut = false;
-	const count = Math.max(1, Math.min(3, Number.isInteger(input.count) ? input.count ?? 3 : 3));
-	const sampleTimeoutSeconds = Math.max(5, Math.min(300, Number.isInteger(input.timeout) ? input.timeout ?? 120 : 120));
-	const timeoutMs = options.timeoutMs ?? count * sampleTimeoutSeconds * 1000 + 30_000;
-	const timeout = window.setTimeout(() => {
-		timedOut = true;
-		controller.abort();
-	}, timeoutMs);
-	const externalSignal = options.signal;
-	const onExternalAbort = () => controller.abort();
-	if (externalSignal) {
-		if (externalSignal.aborted) controller.abort();
-		else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-	}
-	try {
-		const response = await fetch(`${API_ORIGIN}/api/tools/llm-fingerprint/detect`, {
-			method: "POST",
-			headers: authHeaders({ "content-type": "application/json" }),
-			body: JSON.stringify(input),
-			signal: controller.signal,
-		});
-		const text = await response.text();
-		let payload: unknown = null;
-		if (text) {
-			try { payload = JSON.parse(text); } catch { payload = null; }
-		}
-		if (!response.ok) {
-			const record = payload && typeof payload === "object" ? payload as Record<string, unknown> : null;
-			const message = typeof record?.error === "string" ? record.error : `检测请求失败（HTTP ${response.status}）`;
-			const code = typeof record?.code === "string" ? record.code : "";
-			throw new LlmFingerprintApiError(message, response.status, code);
-		}
-		if (!payload || typeof payload !== "object" || !("result" in payload)) {
-			throw new LlmFingerprintApiError("检测接口返回了无法识别的数据", response.status, "INVALID_RESPONSE");
-		}
-		return (payload as { result: LlmFingerprintDetectResult }).result;
-	} catch (error) {
-		if (isAbortError(error) && timedOut) {
-			throw new LlmFingerprintApiError("检测等待超时，请缩短单次超时时间或减少样本数后重试", 0, "CLIENT_TIMEOUT");
-		}
-		throw error;
-	} finally {
-		window.clearTimeout(timeout);
-		externalSignal?.removeEventListener("abort", onExternalAbort);
-	}
 }
 
 export { USER_TOKEN_KEY };

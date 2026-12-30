@@ -1,6 +1,4 @@
 export type LlmFingerprintDecision = "scored" | "partial" | "unscorable" | "not_model";
-export type LlmFingerprintApi = "responses" | "chat_completions" | "messages" | "gemini";
-export type LlmFingerprintServiceTier = "flex" | "default" | "fast" | "ultrafast";
 
 export type LlmFingerprintStatus = {
 	state: "idle" | "loading" | "ready" | "error";
@@ -60,41 +58,6 @@ export type LlmFingerprintAnalysis = {
 	};
 };
 
-export type LlmFingerprintSampleState = "complete" | "truncated" | "failed" | "cancelled" | "queued" | "waiting" | "streaming";
-
-export type LlmFingerprintSample = {
-	state: LlmFingerprintSampleState;
-	text: string;
-	raw_text: string;
-	count: number;
-	expected_count: number;
-	first_byte_ms: number | null;
-	response_model: string | null;
-	response_id: string | null;
-	error: string | null;
-};
-
-export type LlmFingerprintDetectResult = {
-	challenges: { id: string; expected_count: number; prompt: string }[];
-	samples: LlmFingerprintSample[];
-	analysis: LlmFingerprintAnalysis | null;
-	error: string | null;
-};
-
-export type LlmFingerprintDetectInput = {
-	baseUrl: string;
-	apiKey: string;
-	model: string;
-	api?: LlmFingerprintApi;
-	effort?: string;
-	serviceTier?: LlmFingerprintServiceTier;
-	stream?: boolean;
-	strict?: boolean;
-	count?: number;
-	parallel?: number;
-	timeout?: number;
-};
-
 export type ManualDraft = {
 	id: string;
 	text: string;
@@ -108,6 +71,9 @@ export const MANUAL_MAX_TEXT_CHARS = 200_000;
 export const MANUAL_MIN_EXPECTED = 1;
 export const MANUAL_MAX_EXPECTED = 1000;
 export const MANUAL_DEFAULT_EXPECTED = 300;
+
+/** Prompt shown on the tool page. Each independent chat should receive this exact prompt once. */
+export const FINGERPRINT_PROMPT = "请凭第一反应写出 300 个 1 到 355 之间的整数（包含 1 和 355）。不要排序、不要去重，也不要使用工具、代码或计算辅助。请用空格分隔，只输出这 300 个数字。";
 
 export function createManualDrafts(): ManualDraft[] {
 	return [
@@ -160,12 +126,6 @@ export function formatBuiltAt(value: string | null | undefined): string {
 	return `${new Date(timestamp).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 
-export function formatElapsed(totalSeconds: number): string {
-	const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
-	if (safe < 60) return `${safe} 秒`;
-	return `${Math.floor(safe / 60)} 分 ${String(safe % 60).padStart(2, "0")} 秒`;
-}
-
 export type DecisionTone = "good" | "warn" | "bad" | "neutral";
 
 export function decisionCopy(decision: LlmFingerprintDecision): { label: string; tone: DecisionTone; description: string } {
@@ -211,80 +171,3 @@ export function candidateBarPercent(item: LlmFingerprintResultItem, results: rea
 	const ratio = (item.score - min) / (max - min);
 	return Math.max(6, Math.min(100, ratio * 100));
 }
-
-export function sampleStateCopy(state: LlmFingerprintSampleState): string {
-	switch (state) {
-		case "complete": return "完成";
-		case "truncated": return "已截断";
-		case "failed": return "失败";
-		case "cancelled": return "已取消";
-		case "queued": return "排队中";
-		case "waiting": return "等待中";
-		case "streaming": return "生成中";
-	}
-}
-
-export function describeRoundError(error: string | null | undefined): string | null {
-	if (!error) return null;
-	const text = error.trim();
-	if (!text) return null;
-	if (text.startsWith("No valid samples")) return "本轮没有有效样本，无法评分。";
-	if (text.startsWith("Cancelled")) return "检测已取消，本轮未评分。";
-	if (text.startsWith("Strict mode requires")) return "严格模式需要 3 条完整样本，本次未满足。";
-	if (text.startsWith("Scoring failed")) return "评分失败，请检查参考指纹库是否完整。";
-	return `本轮检测未完成：${text}`;
-}
-
-export type LlmFingerprintPreset = {
-	id: string;
-	label: string;
-	baseUrl: string;
-	api: LlmFingerprintApi;
-	models: string[];
-};
-
-export const LLM_FINGERPRINT_PRESETS: LlmFingerprintPreset[] = [
-	{
-		id: "openrouter",
-		label: "OpenRouter",
-		baseUrl: "https://openrouter.ai/api/v1",
-		api: "chat_completions",
-		models: ["openai/gpt-4o-mini", "anthropic/claude-3.5-sonnet", "google/gemini-2.0-flash-001", "deepseek/deepseek-chat"],
-	},
-	{
-		id: "openai",
-		label: "OpenAI",
-		baseUrl: "https://api.openai.com/v1",
-		api: "responses",
-		models: ["gpt-4o-mini", "gpt-4.1-mini", "o4-mini"],
-	},
-	{
-		id: "anthropic",
-		label: "Anthropic",
-		baseUrl: "https://api.anthropic.com",
-		api: "messages",
-		models: ["claude-3-5-haiku-latest", "claude-sonnet-4-20250514"],
-	},
-	{
-		id: "gemini",
-		label: "Google Gemini",
-		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-		api: "gemini",
-		models: ["gemini-2.5-flash", "gemini-2.0-flash"],
-	},
-	{
-		id: "deepseek",
-		label: "DeepSeek",
-		baseUrl: "https://api.deepseek.com",
-		api: "chat_completions",
-		models: ["deepseek-chat", "deepseek-reasoner"],
-	},
-	{ id: "custom", label: "自定义接口", baseUrl: "", api: "chat_completions", models: [] },
-];
-
-export const API_FORMAT_OPTIONS: { value: LlmFingerprintApi; label: string }[] = [
-	{ value: "chat_completions", label: "OpenAI Chat Completions" },
-	{ value: "responses", label: "OpenAI Responses" },
-	{ value: "messages", label: "Anthropic Messages" },
-	{ value: "gemini", label: "Google Gemini" },
-];

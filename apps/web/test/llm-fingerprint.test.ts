@@ -1,21 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-	API_FORMAT_OPTIONS,
-	LLM_FINGERPRINT_PRESETS,
+	FINGERPRINT_PROMPT,
 	MANUAL_DEFAULT_EXPECTED,
 	buildManualOutputs,
 	candidateBarPercent,
 	countIntegerTokens,
 	createManualDrafts,
 	decisionCopy,
-	describeRoundError,
 	formatBuiltAt,
-	formatElapsed,
 	formatProbability,
 	formatScore,
 	minimumValidNumbers,
-	sampleStateCopy,
 	type LlmFingerprintResultItem,
 } from "../src/llmFingerprint.ts";
 
@@ -26,6 +22,17 @@ test("manual drafts start as three blank replies with the default expected count
 	assert.deepEqual(drafts.map((draft) => draft.text), ["", "", ""]);
 	assert.equal(new Set(drafts.map((draft) => draft.id)).size, 3);
 	for (const draft of drafts) assert.equal(draft.expectedCount, 300);
+});
+
+test("the displayed prompt matches the three-reply manual scoring flow", () => {
+	assert.match(FINGERPRINT_PROMPT, /300 个/);
+	assert.match(FINGERPRINT_PROMPT, /1 到 355/);
+	assert.match(FINGERPRINT_PROMPT, /不要排序/);
+	assert.match(FINGERPRINT_PROMPT, /不要去重/);
+	assert.match(FINGERPRINT_PROMPT, /不要使用工具/);
+	assert.match(FINGERPRINT_PROMPT, /只输出/);
+	assert.equal(MANUAL_DEFAULT_EXPECTED, 300);
+	assert.equal(minimumValidNumbers(300), 165);
 });
 
 test("manual output builder filters blank replies and keeps the remaining order", () => {
@@ -77,10 +84,6 @@ test("formatting helpers never present missing scores as numbers", () => {
 	assert.equal(formatBuiltAt("2026-12-30T05:56:00.421Z"), "2026-12-30 05:56 UTC");
 	assert.equal(formatBuiltAt(null), "尚未加载");
 	assert.equal(formatBuiltAt("not-a-date"), "not-a-date");
-	assert.equal(formatElapsed(0), "0 秒");
-	assert.equal(formatElapsed(59.9), "59 秒");
-	assert.equal(formatElapsed(60), "1 分 00 秒");
-	assert.equal(formatElapsed(125), "2 分 05 秒");
 });
 
 test("decision copy distinguishes a calibrated match from an uncalibrated candidate ranking", () => {
@@ -104,33 +107,4 @@ test("candidate bars use calibrated probability only when present", () => {
 	assert.equal(candidateBarPercent(results[2]!, results), 100);
 	assert.equal(candidateBarPercent({ ...results[1]!, score: 0.4 }, [results[1]!, { ...results[1]!, score: 0.4 }]), 100);
 	assert.equal(candidateBarPercent({ ...results[1]!, score: Number.NaN }, results), 0);
-});
-
-test("sample states and round errors are explained in Chinese", () => {
-	assert.equal(sampleStateCopy("complete"), "完成");
-	assert.equal(sampleStateCopy("streaming"), "生成中");
-	assert.equal(sampleStateCopy("cancelled"), "已取消");
-	assert.match(describeRoundError("No valid samples. This round cannot be scored.") ?? "", /没有有效样本/);
-	assert.match(describeRoundError("Cancelled. This round was not scored.") ?? "", /已取消/);
-	assert.match(describeRoundError("Strict mode requires 3/3 successful samples") ?? "", /严格模式/);
-	assert.match(describeRoundError("Scoring failed. Check that the reference bank and detector files are valid.") ?? "", /评分失败/);
-	assert.match(describeRoundError("upstream returned 401") ?? "", /本轮检测未完成：upstream returned 401/);
-	assert.equal(describeRoundError("   "), null);
-	assert.equal(describeRoundError(null), null);
-});
-
-test("provider presets expose valid API formats and a custom option", () => {
-	const validApis = new Set(API_FORMAT_OPTIONS.map((option) => option.value));
-	assert.equal(new Set(LLM_FINGERPRINT_PRESETS.map((preset) => preset.id)).size, LLM_FINGERPRINT_PRESETS.length);
-	assert.equal(LLM_FINGERPRINT_PRESETS[0]?.id, "openrouter");
-	for (const preset of LLM_FINGERPRINT_PRESETS) {
-		assert.ok(validApis.has(preset.api));
-		if (preset.id === "custom") {
-			assert.equal(preset.baseUrl, "");
-			assert.equal(preset.models.length, 0);
-		} else {
-			assert.match(preset.baseUrl, /^https:\/\//);
-			assert.ok(preset.models.length > 0);
-		}
-	}
 });

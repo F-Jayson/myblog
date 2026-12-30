@@ -1,23 +1,17 @@
 import {
+	Check,
 	ChevronDown,
 	ChevronUp,
 	CircleAlert,
 	CircleCheck,
-	Clock3,
 	ClipboardPaste,
+	Copy,
 	Database,
-	Eye,
-	EyeOff,
 	Info,
-	KeyRound,
 	LoaderCircle,
-	LockKeyhole,
-	Play,
+	MessageSquareText,
 	RefreshCw,
 	ScanSearch,
-	ShieldCheck,
-	SlidersHorizontal,
-	Square,
 	Trash2,
 	TriangleAlert,
 	WandSparkles,
@@ -25,14 +19,11 @@ import {
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
-	LlmFingerprintApiError,
-	detectLlmFingerprint,
 	getLlmFingerprintStatus,
 	scoreLlmFingerprint,
 } from "./api";
 import {
-	API_FORMAT_OPTIONS,
-	LLM_FINGERPRINT_PRESETS,
+	FINGERPRINT_PROMPT,
 	MANUAL_MAX_EXPECTED,
 	MANUAL_MAX_TEXT_CHARS,
 	MANUAL_MIN_EXPECTED,
@@ -41,61 +32,43 @@ import {
 	countIntegerTokens,
 	createManualDrafts,
 	decisionCopy,
-	describeRoundError,
 	formatBuiltAt,
-	formatElapsed,
 	formatProbability,
 	formatScore,
 	minimumValidNumbers,
-	sampleStateCopy,
 	type DecisionTone,
 	type LlmFingerprintAnalysis,
-	type LlmFingerprintApi,
-	type LlmFingerprintDetectResult,
-	type LlmFingerprintSample,
-	type LlmFingerprintServiceTier,
 	type LlmFingerprintStatus,
 	type ManualDraft,
 } from "./llmFingerprint";
-
-const DEFAULT_PRESET = LLM_FINGERPRINT_PRESETS[0]!;
-const COUNT_OPTIONS = [1, 2, 3];
-const PARALLEL_OPTIONS = [1, 2, 3];
-const TIMEOUT_OPTIONS = [30, 60, 120, 180, 300];
-const SERVICE_TIER_OPTIONS: { value: "" | LlmFingerprintServiceTier; label: string }[] = [
-	{ value: "", label: "默认（不指定）" },
-	{ value: "flex", label: "flex · 更低成本" },
-	{ value: "default", label: "default" },
-	{ value: "fast", label: "fast · 更快" },
-	{ value: "ultrafast", label: "ultrafast · 最快" },
-];
 
 function messageOf(error: unknown, fallback: string): string {
 	return error instanceof Error && error.message.trim() ? error.message : fallback;
 }
 
 function isUnavailable(error: unknown): boolean {
-	return error instanceof LlmFingerprintApiError && (error.status === 503 || error.code.includes("UNAVAILABLE"));
+	return typeof error === "object" && error !== null && "status" in error && (error as { status?: unknown }).status === 503;
 }
 
-function validateBaseUrl(value: string): string | null {
-	if (!value) return "请填写接口地址";
-	try {
-		const url = new URL(value);
-		if (url.protocol !== "https:") return "接口地址必须使用 HTTPS";
-		if (url.username || url.password) return "接口地址不能包含用户名或密码";
-		if (url.search || url.hash) return "接口地址不能包含查询参数或片段";
-	} catch {
-		return "接口地址格式不正确，请填写完整的 HTTPS 地址";
+async function copyText(text: string): Promise<void> {
+	if (navigator.clipboard?.writeText) {
+		try {
+			await navigator.clipboard.writeText(text);
+			return;
+		} catch {
+			// Fall through for browsers that block the async clipboard API.
+		}
 	}
-	return null;
-}
-
-function detectPhase(elapsedSeconds: number): string {
-	if (elapsedSeconds < 8) return "正在校验接口地址并建立安全连接…";
-	if (elapsedSeconds < 40) return "模型正在生成数字序列…";
-	if (elapsedSeconds < 90) return "仍在等待模型完成回复…";
-	return "上游响应较慢，仍在等待；可以继续等待，或取消本次检测。";
+	const textarea = document.createElement("textarea");
+	textarea.value = text;
+	textarea.setAttribute("readonly", "");
+	textarea.style.position = "fixed";
+	textarea.style.opacity = "0";
+	document.body.appendChild(textarea);
+	textarea.select();
+	const copied = document.execCommand("copy");
+	textarea.remove();
+	if (!copied) throw new Error("copy failed");
 }
 
 function DecisionIcon({ tone }: { tone: DecisionTone }) {
@@ -205,50 +178,7 @@ function AnalysisResult({ analysis }: { analysis: LlmFingerprintAnalysis }) {
 	</section>;
 }
 
-function SampleList({ samples }: { samples: LlmFingerprintSample[] }) {
-	if (samples.length === 0) return null;
-	return <div className="fp-samples">
-		<div className="fp-section-head">
-			<h4>本轮样本</h4>
-			<span>共 {samples.length} 条</span>
-		</div>
-		<div className="fp-sample-grid">
-			{samples.map((sample, index) => {
-				const raw = sample.raw_text || sample.text;
-				const sampleError = describeRoundError(sample.error);
-				return <article className={`fp-sample is-${sample.state}`} key={index}>
-					<header>
-						<strong>样本 {index + 1}</strong>
-						<span className="fp-sample-state">{sampleStateCopy(sample.state)}</span>
-					</header>
-					<div className="fp-sample-meta">
-						<span>{sample.count} / {sample.expected_count} 个整数</span>
-						{sample.first_byte_ms !== null ? <span>首字节 {sample.first_byte_ms} ms</span> : null}
-						{sample.response_model ? <span>{sample.response_model}</span> : null}
-					</div>
-					{sampleError ? <p className="fp-sample-error"><CircleAlert size={14} /><span>{sampleError}</span></p> : null}
-					{raw ? <details className="fp-raw">
-						<summary>查看回复内容</summary>
-						<pre>{raw}</pre>
-					</details> : null}
-				</article>;
-			})}
-		</div>
-	</div>;
-}
-
-function DetectResultView({ result }: { result: LlmFingerprintDetectResult }) {
-	const roundError = describeRoundError(result.error);
-	return <div className="fp-detection-result">
-		{roundError ? <div className="fp-alert is-warn" role="status"><TriangleAlert size={16} /><span>{roundError}</span></div> : null}
-		{result.analysis ? <AnalysisResult analysis={result.analysis} /> : null}
-		{!result.analysis && !roundError ? <div className="fp-empty-inline">本轮没有返回可展示的分析结果。</div> : null}
-		<SampleList samples={result.samples} />
-	</div>;
-}
-
 export default function LlmFingerprintPage() {
-	const [tab, setTab] = useState<"api" | "manual">("api");
 	const [status, setStatus] = useState<LlmFingerprintStatus | null>(null);
 	const [statusError, setStatusError] = useState<string | null>(null);
 
@@ -258,7 +188,7 @@ export default function LlmFingerprintPage() {
 			setStatus(next);
 			setStatusError(null);
 		} catch (error) {
-			setStatusError(messageOf(error, "无法连接指纹检测服务"));
+			setStatusError(messageOf(error, "无法连接指纹评分服务"));
 		}
 	}, []);
 
@@ -273,123 +203,36 @@ export default function LlmFingerprintPage() {
 		return () => window.clearInterval(timer);
 	}, [statusState, refreshStatus]);
 
-	/* ---------- API 检测 ---------- */
-	const [presetId, setPresetId] = useState(DEFAULT_PRESET.id);
-	const [baseUrl, setBaseUrl] = useState(DEFAULT_PRESET.baseUrl);
-	const [modelInput, setModelInput] = useState(DEFAULT_PRESET.models[0] ?? "");
-	const [api, setApi] = useState<LlmFingerprintApi>(DEFAULT_PRESET.api);
-	const [apiKey, setApiKey] = useState("");
-	const [showKey, setShowKey] = useState(false);
-	const [advancedOpen, setAdvancedOpen] = useState(false);
-	const [effort, setEffort] = useState("");
-	const [serviceTier, setServiceTier] = useState<"" | LlmFingerprintServiceTier>("");
-	const [stream, setStream] = useState(true);
-	const [strict, setStrict] = useState(false);
-	const [count, setCount] = useState(3);
-	const [parallel, setParallel] = useState(3);
-	const [timeout, setTimeoutSeconds] = useState(120);
-	const [apiRunning, setApiRunning] = useState(false);
-	const [apiElapsed, setApiElapsed] = useState(0);
-	const [apiResult, setApiResult] = useState<LlmFingerprintDetectResult | null>(null);
-	const [apiError, setApiError] = useState<string | null>(null);
-	const [apiNotice, setApiNotice] = useState<string | null>(null);
-	const apiAbortRef = useRef<AbortController | null>(null);
-	const preset = LLM_FINGERPRINT_PRESETS.find((item) => item.id === presetId);
-
-	useEffect(() => {
-		if (!apiRunning) return;
-		const startedAt = Date.now();
-		setApiElapsed(0);
-		const timer = window.setInterval(() => setApiElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
-		return () => window.clearInterval(timer);
-	}, [apiRunning]);
-
-	useEffect(() => () => { apiAbortRef.current?.abort(); }, []);
-
-	const handlePresetSelect = (id: string) => {
-		const next = LLM_FINGERPRINT_PRESETS.find((item) => item.id === id);
-		if (!next) return;
-		setPresetId(next.id);
-		setApiError(null);
-		setApiNotice(null);
-		if (next.id === "custom") return;
-		setBaseUrl(next.baseUrl);
-		setApi(next.api);
-		setModelInput(next.models[0] ?? "");
-	};
-
-	const handleBaseUrlChange = (value: string) => {
-		setBaseUrl(value);
-		const matched = LLM_FINGERPRINT_PRESETS.find((item) => item.id !== "custom" && item.baseUrl === value);
-		setPresetId(matched?.id ?? "custom");
-	};
-
-	const handleCountChange = (next: number) => {
-		setCount(next);
-		setParallel((current) => Math.min(current, next));
-		if (next !== 3) setStrict(false);
-	};
-
-	const handleDetectSubmit = async (event: FormEvent<HTMLFormElement>) => {
-		event.preventDefault();
-		if (apiRunning) return;
-		setApiError(null);
-		setApiNotice(null);
-		const normalizedBaseUrl = baseUrl.trim();
-		const normalizedModel = modelInput.trim();
-		const normalizedKey = apiKey.trim();
-		const urlError = validateBaseUrl(normalizedBaseUrl);
-		if (urlError) { setApiError(urlError); return; }
-		if (!normalizedKey) { setApiError("请填写 API Key"); return; }
-		if (!normalizedModel) { setApiError("请填写模型名称"); return; }
-
-		const controller = new AbortController();
-		apiAbortRef.current = controller;
-		setApiResult(null);
-		setApiRunning(true);
-		try {
-			const payload = {
-				baseUrl: normalizedBaseUrl,
-				apiKey: normalizedKey,
-				model: normalizedModel,
-				api,
-				effort: effort.trim() || undefined,
-				serviceTier: serviceTier || undefined,
-				stream,
-				strict: count === 3 && strict,
-				count,
-				parallel: Math.min(parallel, count),
-				timeout,
-			};
-			const result = await detectLlmFingerprint(payload, { signal: controller.signal });
-			setApiResult(result);
-		} catch (error) {
-			if (controller.signal.aborted) {
-				setApiNotice("已取消本次检测，没有保存任何结果。");
-			} else {
-				setApiError(messageOf(error, "检测失败，请稍后重试"));
-				if (isUnavailable(error)) void refreshStatus();
-			}
-		} finally {
-			if (apiAbortRef.current === controller) apiAbortRef.current = null;
-			setApiRunning(false);
-		}
-	};
-
-	const cancelApi = () => {
-		apiAbortRef.current?.abort();
-	};
-
-	/* ---------- 手动评分 ---------- */
 	const [drafts, setDrafts] = useState<ManualDraft[]>(createManualDrafts);
 	const [manualRunning, setManualRunning] = useState(false);
 	const [manualResult, setManualResult] = useState<LlmFingerprintAnalysis | null>(null);
 	const [manualError, setManualError] = useState<string | null>(null);
 	const [manualStale, setManualStale] = useState(false);
+	const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
+	const copyTimerRef = useRef<number | null>(null);
+
+	useEffect(() => () => {
+		if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+	}, []);
 
 	const updateDraft = (id: string, patch: Partial<Pick<ManualDraft, "text" | "expectedCount">>) => {
 		setDrafts((current) => current.map((draft) => draft.id === id ? { ...draft, ...patch } : draft));
 		setManualStale(true);
+	};
+
+	const handleCopyPrompt = async () => {
+		if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+		let nextState: "copied" | "error" = "copied";
+		try {
+			await copyText(FINGERPRINT_PROMPT);
+		} catch {
+			nextState = "error";
+		}
+		setCopyState(nextState);
+		copyTimerRef.current = window.setTimeout(() => {
+			setCopyState("idle");
+			copyTimerRef.current = null;
+		}, nextState === "error" ? 4000 : 2200);
 	};
 
 	const handleManualSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -432,7 +275,7 @@ export default function LlmFingerprintPage() {
 			<div>
 				<span className="tool-eyebrow">DEV TOOLS · LLM FINGERPRINT</span>
 				<h2><ScanSearch size={22} /> 大模型指纹检测</h2>
-				<p>让模型生成一段随机整数序列，与本地参考指纹库比对，查看它最像哪些已收录的模型。</p>
+				<p>用同一条提示词向模型提问三次，再粘贴回复与参考指纹库比对，看看它最像哪些已收录的模型。</p>
 			</div>
 			<Link className="user-tool-link" to="/tools">返回列表</Link>
 		</header>
@@ -449,7 +292,7 @@ export default function LlmFingerprintPage() {
 					<strong>参考指纹库加载失败</strong>
 					<span>{status?.message ?? "请稍后重试"}</span>
 				</> : <>
-					<strong>{status?.state === "loading" ? "正在加载参考指纹库…" : "正在准备指纹检测服务…"}</strong>
+					<strong>{status?.state === "loading" ? "正在加载参考指纹库…" : "正在准备指纹评分服务…"}</strong>
 					<span>首次使用需要下载约 7 MB 参考数据，之后会复用服务端缓存。</span>
 				</>}
 			</div>
@@ -464,172 +307,95 @@ export default function LlmFingerprintPage() {
 			<p><strong>结果怎么读？</strong>本站只在参考库已收录的模型之间比较，结果仅供参考，不能单独用于判定模型真伪。三条有效回复才会给出库内闭集概率；不足三条时只有候选排名。</p>
 		</div>
 
-		<div className="fp-tabs" role="tablist" aria-label="检测方式">
-			<button type="button" role="tab" id="fp-tab-api" aria-selected={tab === "api"} aria-controls="fp-panel-api" className={`fp-tab ${tab === "api" ? "is-active" : ""}`} onClick={() => setTab("api")}>
-				<KeyRound size={17} />
-				<span><strong>API 检测</strong><small>由本站后端调用你选择的模型</small></span>
-			</button>
-			<button type="button" role="tab" id="fp-tab-manual" aria-selected={tab === "manual"} aria-controls="fp-panel-manual" className={`fp-tab ${tab === "manual" ? "is-active" : ""}`} onClick={() => setTab("manual")}>
-				<ClipboardPaste size={17} />
-				<span><strong>手动评分</strong><small>粘贴 1–3 条已有回复</small></span>
-			</button>
-		</div>
-
-		<div id="fp-panel-api" role="tabpanel" aria-labelledby="fp-tab-api" hidden={tab !== "api"} className="fp-panel">
-			<form className="fp-form" onSubmit={handleDetectSubmit} autoComplete="off">
-				<div className="fp-form-head">
+		<article className="fp-prompt-card" aria-labelledby="fp-prompt-heading">
+			<div className="fp-prompt-head">
+				<div className="fp-prompt-title">
+					<span className="fp-prompt-icon"><MessageSquareText size={18} /></span>
 					<div>
-						<h3>选择服务商与模型</h3>
-						<p>检测会向模型发送约 300 个整数的生成任务；模型需要支持流式文本输出，且接口可从公网访问。</p>
+						<span className="fp-step-label">DETECTION PROMPT · 检测提示词</span>
+						<h3 id="fp-prompt-heading">复制这段提示词，分别在三个对话里发送</h3>
 					</div>
-					<span className="fp-pill"><ShieldCheck size={13} />仅公网 HTTPS 接口</span>
 				</div>
+				<span className="fp-pill">固定生成 300 个整数</span>
+			</div>
 
-				<div className="fp-presets" role="group" aria-label="服务商预设">
-					{LLM_FINGERPRINT_PRESETS.map((item) => <button type="button" key={item.id} className={`fp-preset ${presetId === item.id ? "is-active" : ""}`} aria-pressed={presetId === item.id} onClick={() => handlePresetSelect(item.id)}>{item.label}</button>)}
-				</div>
-
-				<div className="fp-grid">
-					<label className="fp-field fp-span-2">接口地址 Base URL
-						<input className="fp-input" type="url" value={baseUrl} onChange={(event) => handleBaseUrlChange(event.target.value)} placeholder="https://api.openai.com/v1" required spellCheck={false} autoCapitalize="off" />
-						<small>只允许公网 HTTPS 地址；服务端会先做 SSRF 校验，再转发请求。</small>
-					</label>
-					<label className="fp-field">模型 Model
-						<input className="fp-input" list="fp-model-options" value={modelInput} onChange={(event) => setModelInput(event.target.value)} placeholder="例如 gpt-4o-mini" required spellCheck={false} autoCapitalize="off" />
-						<datalist id="fp-model-options">
-							{preset?.models.map((model) => <option value={model} key={model} />)}
-						</datalist>
-					</label>
-					<label className="fp-field">API 协议
-						<select className="fp-input" value={api} onChange={(event) => setApi(event.target.value as LlmFingerprintApi)}>
-							{API_FORMAT_OPTIONS.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
-						</select>
-					</label>
-					<label className="fp-field fp-span-2">API Key
-						<div className="fp-secret">
-							<KeyRound size={15} />
-							<input type={showKey ? "text" : "password"} value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="粘贴你自己的 API Key" autoComplete="new-password" spellCheck={false} required />
-							<button type="button" className="fp-secret-toggle" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? "隐藏 API Key" : "显示 API Key"} title={showKey ? "隐藏 API Key" : "显示 API Key"}>
-								{showKey ? <EyeOff size={16} /> : <Eye size={16} />}
-							</button>
-						</div>
-						<small>只随本次检测请求转发给所选服务商；本站不落库、不写日志、不回显。</small>
-					</label>
-				</div>
-
-				<button type="button" className="fp-advanced-toggle" aria-expanded={advancedOpen} aria-controls="fp-advanced" onClick={() => setAdvancedOpen((value) => !value)}>
-					<SlidersHorizontal size={15} />
-					<span>高级选项</span>
-					<small>{advancedOpen ? "收起" : "推理强度、并发、超时、严格模式"}</small>
-					{advancedOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+			<div className="fp-prompt-box">
+				<p>{FINGERPRINT_PROMPT}</p>
+				<button type="button" className={`fp-copy ${copyState === "copied" ? "is-copied" : ""}`} onClick={() => { void handleCopyPrompt(); }}>
+					{copyState === "copied" ? <Check size={15} /> : <Copy size={15} />}
+					{copyState === "copied" ? "已复制" : "复制提示词"}
 				</button>
+			</div>
+			{copyState === "error" ? <p className="fp-copy-error" role="alert">浏览器未允许自动复制，请直接选中上方提示词手动复制。</p> : null}
 
-				{advancedOpen ? <div id="fp-advanced" className="fp-advanced">
-					<label className="fp-field">推理强度 Effort
-						<input className="fp-input" value={effort} onChange={(event) => setEffort(event.target.value)} placeholder="留空使用默认，如 low / medium / high" spellCheck={false} />
-					</label>
-					<label className="fp-field">服务档位 Service tier
-						<select className="fp-input" value={serviceTier} onChange={(event) => setServiceTier(event.target.value as "" | LlmFingerprintServiceTier)}>
-							{SERVICE_TIER_OPTIONS.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}
-						</select>
-					</label>
-					<label className="fp-field">样本数
-						<select className="fp-input" value={count} onChange={(event) => handleCountChange(Number(event.target.value))}>
-							{COUNT_OPTIONS.map((value) => <option value={value} key={value}>{value} 条</option>)}
-						</select>
-					</label>
-					<label className="fp-field">并发数
-						<select className="fp-input" value={parallel} onChange={(event) => setParallel(Number(event.target.value))}>
-							{PARALLEL_OPTIONS.filter((value) => value <= count).map((value) => <option value={value} key={value}>{value} 路</option>)}
-						</select>
-					</label>
-					<label className="fp-field">单次超时
-						<select className="fp-input" value={timeout} onChange={(event) => setTimeoutSeconds(Number(event.target.value))}>
-							{TIMEOUT_OPTIONS.map((value) => <option value={value} key={value}>{value} 秒</option>)}
-						</select>
-					</label>
-					<div className="fp-check-row">
-						<label className="fp-check"><input type="checkbox" checked={stream} onChange={(event) => setStream(event.target.checked)} /><span>流式输出</span></label>
-						<label className={`fp-check ${count !== 3 ? "is-disabled" : ""}`} title={count !== 3 ? "严格模式仅在 3 条样本时可用" : undefined}>
-							<input type="checkbox" checked={strict && count === 3} disabled={count !== 3} onChange={(event) => setStrict(event.target.checked)} />
-							<span>严格模式（3 条全部有效才评分）</span>
-						</label>
-					</div>
-				</div> : null}
+			<ol className="fp-steps">
+				<li>
+					<span className="fp-step-no">1</span>
+					<p><strong>新开三个独立对话。</strong>要检测哪个模型，就在同一个模型下新开三个对话，每次只发送上方这一条提示词，不要带上本次聊天记录。</p>
+				</li>
+				<li>
+					<span className="fp-step-no">2</span>
+					<p><strong>等回复完成，原样复制。</strong>把每条回复的整段数字原样复制下来，不要整理、排序或去重。</p>
+				</li>
+				<li>
+					<span className="fp-step-no">3</span>
+					<p><strong>粘贴到下方，开始评分。</strong>期望个数保持 300，点击“开始评分”查看候选排行；三条均有效才会给出库内概率。</p>
+				</li>
+			</ol>
 
-				<div className="fp-actions">
-					{apiRunning
-						? <button type="button" className="user-tool-button fp-submit is-running" onClick={cancelApi}>
-							<Square size={14} fill="currentColor" />取消检测
-							<span className="fp-elapsed"><Clock3 size={13} />{formatElapsed(apiElapsed)}</span>
-						</button>
-						: <button type="submit" className="user-tool-button primary fp-submit">
-							<Play size={15} fill="currentColor" />开始检测
-						</button>}
-					<span className="fp-actions-hint">检测通常需要 1–3 分钟，期间请保持页面打开。</span>
-				</div>
-			</form>
+			<div className="fp-prompt-tips">
+				<p><Info size={14} /><span>每条回复至少要有 <b>165</b> 个在 1–355 范围内的整数才会被采用；三条都有效才会给出库内概率，只有一两条时仅生成候选排名。</span></p>
+				<p><Info size={14} /><span>想对比多个模型？请为每个模型单独收集三条回复并分别评分。提示词和回复只用于本次评分，不会调用任何模型 API。</span></p>
+			</div>
+		</article>
 
-			{apiRunning ? <div className="fp-progress" role="status" aria-live="polite">
-				<LoaderCircle size={18} className="fp-spin" />
+		<form className="fp-form" onSubmit={handleManualSubmit} autoComplete="off">
+			<div className="fp-form-head">
 				<div>
-					<strong>{detectPhase(apiElapsed)}</strong>
-					<p>已等待 {formatElapsed(apiElapsed)}。取消后本站会立即中断请求；上游是否计费以其规则为准。</p>
+					<span className="fp-step-label">MANUAL SCORING · 手动评分</span>
+					<h3>粘贴三段模型回复</h3>
+					<p>把刚才三个对话里的数字回复分别粘贴到对应输入框。留空的回复不会提交；建议三条都填满。</p>
 				</div>
-			</div> : null}
-			{apiNotice ? <div className="fp-alert is-info" role="status"><Info size={16} /><span>{apiNotice}</span></div> : null}
-			{apiError ? <div className="fp-alert is-error" role="alert"><CircleAlert size={16} /><span>{apiError}</span></div> : null}
-			{apiResult ? <DetectResultView result={apiResult} /> : null}
-		</div>
+				<span className="fp-pill"><ClipboardPaste size={13} />仅手动评分</span>
+			</div>
 
-		<div id="fp-panel-manual" role="tabpanel" aria-labelledby="fp-tab-manual" hidden={tab !== "manual"} className="fp-panel">
-			<form className="fp-form" onSubmit={handleManualSubmit}>
-				<div className="fp-form-head">
-					<div>
-						<h3>粘贴模型回复</h3>
-						<p>从任意模型复制它生成的整数序列。空白回复会被忽略；1–3 条均可评分，3 条有效回复才会给出库内概率。</p>
-					</div>
-					<span className="fp-pill"><LockKeyhole size={13} />不访问上游</span>
-				</div>
+			<div className="fp-manual-list">
+				{drafts.map((draft, index) => {
+					const filled = draft.text.trim().length > 0;
+					const minimum = minimumValidNumbers(draft.expectedCount);
+					return <article className="fp-draft" key={draft.id}>
+						<header className="fp-draft-head">
+							<div className="fp-draft-title">
+								<strong>回复 {index + 1}</strong>
+								<span className={`fp-draft-state ${filled ? "is-filled" : ""}`}>{filled ? `约 ${countIntegerTokens(draft.text)} 个整数` : "可选，留空将忽略"}</span>
+							</div>
+							<label className="fp-expected">
+								期望个数
+								<input type="number" min={MANUAL_MIN_EXPECTED} max={MANUAL_MAX_EXPECTED} step={1} value={Number.isFinite(draft.expectedCount) ? draft.expectedCount : ""} onChange={(event) => updateDraft(draft.id, { expectedCount: event.target.value === "" ? Number.NaN : Number(event.target.value) })} />
+								<span>至少 {minimum > 0 ? minimum : "—"} 个有效整数</span>
+							</label>
+						</header>
+						<textarea value={draft.text} onChange={(event) => updateDraft(draft.id, { text: event.target.value })} rows={5} maxLength={MANUAL_MAX_TEXT_CHARS} placeholder={index === 0 ? "粘贴第一条模型回复，例如：142 87 355 26 …" : "粘贴另一条模型回复（可留空）"} spellCheck={false} aria-label={`第 ${index + 1} 条模型回复`} />
+					</article>;
+				})}
+			</div>
 
-				<div className="fp-manual-list">
-					{drafts.map((draft, index) => {
-						const filled = draft.text.trim().length > 0;
-						const minimum = minimumValidNumbers(draft.expectedCount);
-						return <article className="fp-draft" key={draft.id}>
-							<header className="fp-draft-head">
-								<div className="fp-draft-title">
-									<strong>回复 {index + 1}</strong>
-									<span className={`fp-draft-state ${filled ? "is-filled" : ""}`}>{filled ? `约 ${countIntegerTokens(draft.text)} 个整数` : "可选，留空将忽略"}</span>
-								</div>
-								<label className="fp-expected">
-									期望个数
-									<input type="number" min={MANUAL_MIN_EXPECTED} max={MANUAL_MAX_EXPECTED} step={1} value={Number.isFinite(draft.expectedCount) ? draft.expectedCount : ""} onChange={(event) => updateDraft(draft.id, { expectedCount: event.target.value === "" ? Number.NaN : Number(event.target.value) })} />
-									<span>至少 {minimum > 0 ? minimum : "—"} 个有效整数</span>
-								</label>
-							</header>
-							<textarea value={draft.text} onChange={(event) => updateDraft(draft.id, { text: event.target.value })} rows={5} maxLength={MANUAL_MAX_TEXT_CHARS} placeholder={index === 0 ? "粘贴第一条模型回复，例如：142 87 355 26 …" : "粘贴另一条模型回复（可留空）"} spellCheck={false} aria-label={`第 ${index + 1} 条模型回复`} />
-						</article>;
-					})}
-				</div>
+			<div className="fp-actions">
+				<button type="submit" className="user-tool-button primary fp-submit" disabled={manualRunning}>
+					{manualRunning ? <LoaderCircle size={15} className="fp-spin" /> : <WandSparkles size={15} />}
+					{manualRunning ? "正在评分…" : "开始评分"}
+				</button>
+				<button type="button" className="user-tool-button fp-clear" onClick={handleClearManual} disabled={manualRunning}>
+					<Trash2 size={14} />清空输入
+				</button>
+				<span className="fp-actions-hint">{hasManualText ? "留空的回复不会提交；期望个数默认 300。" : "三段回复仅在本站服务端与参考指纹库比对，不会调用模型 API。"}</span>
+			</div>
+		</form>
 
-				<div className="fp-actions">
-					<button type="submit" className="user-tool-button primary fp-submit" disabled={manualRunning}>
-						{manualRunning ? <LoaderCircle size={15} className="fp-spin" /> : <WandSparkles size={15} />}
-						{manualRunning ? "正在评分…" : "开始评分"}
-					</button>
-					<button type="button" className="user-tool-button fp-clear" onClick={handleClearManual} disabled={manualRunning}>
-						<Trash2 size={14} />清空输入
-					</button>
-					<span className="fp-actions-hint">{hasManualText ? "留空的回复不会提交；期望个数默认 300。" : "评分完全在本站服务端参考库中完成，不消耗模型 API。"}</span>
-				</div>
-			</form>
-
-			{manualError ? <div className="fp-alert is-error" role="alert"><CircleAlert size={16} /><span>{manualError}</span></div> : null}
-			{manualResult ? <>
-				{manualStale ? <div className="fp-alert is-info" role="status"><Info size={16} /><span>输入已修改，下方仍是上一次提交的评分结果。</span></div> : null}
-				<AnalysisResult analysis={manualResult} />
-			</> : null}
-		</div>
+		{manualError ? <div className="fp-alert is-error" role="alert"><CircleAlert size={16} /><span>{manualError}</span></div> : null}
+		{manualResult ? <>
+			{manualStale ? <div className="fp-alert is-info" role="status"><Info size={16} /><span>输入已修改，下方仍是上一次提交的评分结果。</span></div> : null}
+			<AnalysisResult analysis={manualResult} />
+		</> : null}
 	</section>;
 }
