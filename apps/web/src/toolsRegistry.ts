@@ -13,6 +13,7 @@ import {
 	Link2,
 	Palette,
 	Pipette,
+	ScanSearch,
 	Type,
 	Workflow,
 	type LucideIcon,
@@ -40,4 +41,5 @@ export const DEV_TOOLS: ToolItem[] = [
 	{ id: "highlight", title: "代码高亮", description: "识别语言并高亮代码，复制到 Word 时使用浅色斑马纹。", icon: Highlighter },
 	{ id: "puml", title: "PlantUML 绘图", description: "粘贴 PlantUML 代码即时出图，可复制图片或导出 PNG / SVG。", icon: Workflow },
 	{ id: "github", title: "GitHub 加速下载", description: "粘贴 GitHub 安装包或仓库地址，由加速节点直传下载或生成 clone 命令。", icon: Github },
+	{ id: "llm-fingerprint", title: "大模型指纹检测", description: "让模型生成随机整数序列，与参考指纹库比对，查看它最像哪些已收录的模型。", icon: ScanSearch },
 ];

@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import CodeHighlightPage from "./CodeHighlightPage";
 import GithubAccelPage from "./GithubAccelPage";
+import LlmFingerprintPage from "./LlmFingerprintPage";
 import PumlPage from "./PumlPage";
 import { useAuth } from "./auth";
 import {
@@ -575,6 +576,7 @@ export default function ToolsPage() {
 	if (toolId === "highlight") return <><ToolSwitcher current={toolId} /><CodeHighlightPage /></>;
 	if (toolId === "puml") return <><ToolSwitcher current={toolId} /><PumlPage /></>;
 	if (toolId === "github") return <><ToolSwitcher current={toolId} /><GithubAccelPage /></>;
+	if (toolId === "llm-fingerprint") return <><ToolSwitcher current={toolId} /><LlmFingerprintPage /></>;
 	const initialColor = toolId === "picker" || toolId === "color" ? search.get("color") ?? undefined : undefined;
 	return <>
 		<ToolSwitcher current={toolId} />

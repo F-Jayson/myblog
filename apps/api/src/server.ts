@@ -65,6 +65,7 @@ import { getDatabaseStatus, pingDatabase } from "./db.js";
 import { getProcessSnapshot, getRequestMetrics, recordRequest } from "./telemetry.js";
 import { CompilerError, executeCompiler, formatCompilerCode, listCompilerLanguages } from "./compiler.js";
 import { PUML_MAX_SOURCE_BYTES, PumlError, getPumlStatus, renderPuml, shutdownPuml } from "./puml.js";
+import { createLlmFingerprintTool } from "./llmFingerprint.js";
 import {
 	GithubAccelError,
 	buildCloneInfo,
@@ -340,6 +341,9 @@ function auditExcludedRequest(method: string, path: string) {
 	// PlantUML diagrams are user content too and can be large; keep them out of
 	// the audit trail while metrics still record duration and status.
 	if (path.startsWith("/api/tools/puml/")) return true;
+	// LLM fingerprint requests contain API keys and raw model replies. They must
+	// never reach audit storage; metrics still record only duration and status.
+	if (path.startsWith("/api/tools/llm-fingerprint/")) return true;
 	// Agent bodies contain article markdown and one-time device secrets.
 	if (path.startsWith("/api/agent/")) return true;
 	// Knowledge base bodies contain private notes, search terms, and tokens.
@@ -1004,6 +1008,11 @@ app.post("/api/tools/puml/render", async (req: Request, res: Response, next: Nex
 		next(error);
 	}
 });
+
+// LLM 指纹检测：参考库懒加载、手动评分与 API 实测。路由模块自行处理
+// 输入校验、公网 HTTPS 校验、每 IP 限流和错误响应，且不把密钥或回答写入审计。
+const llmFingerprintTool = createLlmFingerprintTool();
+app.use("/api/tools/llm-fingerprint", llmFingerprintTool.router);
 
 // GitHub 下载加速：解析、ticket 签发与克隆命令生成。文件字节永远不经过主站，
 // 这里只做输入校验 + HMAC 签名 + 302，所以每条路由都用每 IP 窗口限流兜住被刷的风险。
